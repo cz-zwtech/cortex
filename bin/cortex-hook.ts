@@ -47,6 +47,8 @@ exitOnHelp(`usage: cortex-hook <event>
 const BUDGET_HEADROOM_MS = 1_500
 const TOTAL_BUDGET_MS = DEFAULT_HOOK_TIMEOUT_MS - BUDGET_HEADROOM_MS
 const PER_SUBSCRIBER_MS = Math.floor(TOTAL_BUDGET_MS / 2)
+/** Claude Code cuts PreCompact stdout at 10,000 characters; bytes never undercount characters. */
+const PRECOMPACT_BUDGET_BYTES = 9_000
 
 const main = async () => {
   const event = process.argv[2]
@@ -198,7 +200,8 @@ const main = async () => {
   // Core reports the pressure it cannot fix. A module whose contribution is
   // internally redundant crowds others out, and without these numbers neither
   // the author nor the human ever learns it happened.
-  for (const t of aggregateContext(contributions).truncated) {
+  const budgetBytes = event === 'PreCompact' ? PRECOMPACT_BUDGET_BYTES : undefined
+  for (const t of aggregateContext(contributions, budgetBytes).truncated) {
     console.error(
       `[cortex-hook] ${t.module}: ${t.bytes}B contribution dropped, only ${t.remainingBytes}B of injection budget left`,
     )
@@ -230,7 +233,14 @@ const main = async () => {
     )
   }
 
-  const response = buildHookResponse(contributions, event) ?? {}
+  // PreCompact reads plain stdout as instructions for the compaction summary, not hook JSON.
+  if (event === 'PreCompact') {
+    const text = aggregateContext(contributions, budgetBytes).additionalContext
+    if (text) process.stdout.write(text)
+    return
+  }
+
+  const response = buildHookResponse(contributions, event, budgetBytes) ?? {}
 
   // ── CANARY DENY ──────────────────────────────────────────────────────────
   //

@@ -82,6 +82,13 @@ export type RecallOptions = {
    * using any of them answers the term. Whole words, lower-case.
    */
   synonyms?: Map<string, string[]>
+  /**
+   * The caller's project. A thread of another project never surfaces (one client's threads must
+   * not reach another client's session) unless allThreadScopes asks for every project; with no
+   * project given, only user-scope threads do.
+   */
+  threadScope?: string
+  allThreadScopes?: boolean
 }
 
 const wordIn = (text: string, phrase: string): boolean => new RegExp(`(^|[^a-z0-9])${phrase.replace(/[^a-z0-9 ]/g, '.')}($|[^a-z0-9])`).test(text)
@@ -274,9 +281,10 @@ export const recall = (query: string, opts: RecallOptions): RecallResult => {
   // A memory that states who holds a role the query named is a seed whatever words it shares.
   const resolvedIds = new Set([...(o.resolved?.byTerm.values() ?? [])].flatMap((ids) => [...ids]))
   const extra = [...resolvedIds].filter((id) => !lexical.memories.some((m) => m.id === id)).map((id) => o.store.get(id)).filter((m): m is Memory => !!m)
-  const seeded = { ...lexical, memories: showable(o.store, [...extra, ...lexical.memories]) }
+  const inScope = (m: Memory) => o.allThreadScopes || m.shape !== 'thread' || m.scope === 'user' || m.scope === o.threadScope
+  const seeded = { ...lexical, memories: showable(o.store, [...extra, ...lexical.memories].filter(inScope)) }
   const shown = <T extends { memory: Memory }>(reached: T[]): T[] => {
-    const keep = new Set(showable(o.store, reached.map((r) => r.memory), seeded.memories).map((m) => m.id))
+    const keep = new Set(showable(o.store, reached.map((r) => r.memory).filter(inScope), seeded.memories).map((m) => m.id))
     return reached.filter((r) => keep.has(r.memory.id))
   }
 

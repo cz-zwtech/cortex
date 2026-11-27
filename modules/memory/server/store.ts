@@ -267,6 +267,20 @@ export class MemoryStore {
     return (this.#db.prepare('SELECT * FROM memories WHERE name = ? ORDER BY ingested_at').all(name) as Record<string, unknown>[]).map((r) => this.#toMemory(r))
   }
 
+  /** Live thread records (thread.ts), written here or adopted from a peer under its prefix. */
+  threadRecords(): Memory[] {
+    return (
+      this.#db
+        .prepare(`SELECT * FROM memories WHERE shape = 'thread' AND retired_at IS NULL AND (source LIKE 'thread:%' OR source LIKE '%:thread:%')`)
+        .all() as Record<string, unknown>[]
+    ).map((r) => this.#toMemory(r))
+  }
+
+  /** Run fn in one IMMEDIATE transaction: the write lock is taken before fn reads, so read-then-write cannot interleave. */
+  immediate<T>(fn: () => T): T {
+    return this.#db.transaction(fn).immediate()
+  }
+
   bySlug(scope: string, slug: string): Memory[] {
     const rows = this.#db
       .prepare('SELECT * FROM memories WHERE scope = ? AND name = ? ORDER BY ingested_at')

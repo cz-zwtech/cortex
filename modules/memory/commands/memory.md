@@ -21,3 +21,8 @@ it is kept, and `unretire` brings it back. `forget` deletes, and is only for tex
 For what was actually said in past sessions (the reasoning behind a decision, the alternatives
 discussed), use `context search <words>`, then `context window <block id>` to read the
 conversation around a hit. `capture --status` shows whether every session transcript is captured.
+
+For an item in flight, keep a thread record: `thread open <name> --next "<text>"`, then
+`thread note <name> ...` as it moves, `thread propose-done <name> --result "<text>"` when it is
+finished, and `thread confirm <name>` by the owner to close it. A subagent adds `--via-subagent`
+and never confirms. `thread list` shows this project's open threads (`--all` for every project).

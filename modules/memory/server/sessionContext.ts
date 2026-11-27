@@ -42,6 +42,7 @@ import {
 } from './rank.js'
 import { newerCandidate } from './recall.js'
 import type { MemoryStore } from './store.js'
+import { isThreadRecord } from './thread.js'
 import type { Estimator } from './reconcile.js'
 import type { Memory } from './types.js'
 
@@ -202,8 +203,9 @@ export const buildSessionContext = (opts: SessionContextOptions): SessionContext
     : ruled.text
   const isRule = new Set(rules.map((m) => m.id))
 
+  // Thread records have their own block, the member's, in a stable order (thread.ts renderThreads).
   const standing = (m: Memory) =>
-    !isRule.has(m.id) && !ruleIds.has(m.id) && m.authorship !== 'extracted' && (m.shape === 'feedback' || m.shape === 'thread')
+    !isRule.has(m.id) && !ruleIds.has(m.id) && m.authorship !== 'extracted' && (m.shape === 'feedback' || m.shape === 'thread') && !isThreadRecord(m)
   const pool = new Map<string, Memory>()
   for (const m of opts.store.recent(opts.scope ?? 'user', limit)) if (standing(m)) pool.set(m.id, m)
   if (opts.scope) for (const m of opts.store.recent('user', limit)) if (standing(m)) pool.set(m.id, m)

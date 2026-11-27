@@ -19,6 +19,9 @@ import {
   type WatchStatus,
 } from './watchState.js'
 import { isVerbose } from './verbose.js'
+import { carryover } from './carryover.js'
+import { threadsFromCli, type ThreadSource } from './readiness.js'
+import { clearHold, holdNote, isDefault, readSettings, seedFromEnv, settingsLine, type SessionSettings } from './sessionMode.js'
 
 /**
  * Shared body of the two hook handlers. Both events carry `session_title`, and
@@ -35,6 +38,8 @@ export const handle = async (
   event: 'SessionStart' | 'UserPromptSubmit',
   open: (dataDir: string) => { local: LocalIdentity; comms: Comms } = openComms,
   env: NodeJS.ProcessEnv = process.env,
+  // Under the subscriber budget: a slow read costs only the pairing of replies with threads.
+  threads: ThreadSource = threadsFromCli(1_000),
 ): Promise<SubscriberResponse> => {
   const p = (payload ?? {}) as HookPayload
   // Subagents and headless runs (claude -p, the SDK) cannot keep a watcher and
@@ -79,6 +84,12 @@ export const handle = async (
       lines.push(`Cortex comms: ${r.note}; this session is ${r.member}.`)
     }
     if (items.length) lines.push(deliveryText(r.member, items, cliPath(), verbose))
+    if (event === 'SessionStart') {
+      lines.push(...(await sessionLines(ctx.dataDir, local, comms, r.member, p, env, threads, new Set(items.map((i) => i.id)))))
+    } else {
+      const hold = holdNote(ctx.dataDir, r.member)
+      if (hold) lines.push(hold)
+    }
     const note = event === 'UserPromptSubmit' && p.session_id ? takeReminderNote(ctx.dataDir, p.session_id) : undefined
     if (note) lines.push(note)
 
@@ -105,6 +116,47 @@ export const handle = async (
     ctx.log(`comms unavailable (${err instanceof Error ? err.message : String(err)}); session continues without it`)
     return undefined
   }
+}
+
+/**
+ * The session settings at SessionStart. The launcher's variables apply when the process starts
+ * (startup, resume), not on a compact or clear inside it, which also ends a ready-compact hold.
+ * Default settings add nothing, so a session nobody configured reads as it always did.
+ */
+const sessionLines = async (
+  dir: string,
+  local: LocalIdentity,
+  comms: Comms,
+  member: string,
+  p: HookPayload,
+  env: NodeJS.ProcessEnv,
+  threads: ThreadSource,
+  delivered: Set<string>,
+): Promise<string[]> => {
+  const inProcess = p.source === 'compact' || p.source === 'clear'
+  if (inProcess) clearHold(dir, member)
+  const { settings, errors } = inProcess ? { settings: readSettings(dir, member), errors: [] } : seedFromEnv(dir, member, env)
+  const lines = errors.map((e) => `Cortex session: ignored ${e}.`)
+  if (isDefault(settings)) return lines
+  lines.push(`Cortex session: ${settingsLine(settings)}.${modeHint(settings)}`)
+  if (!inProcess) {
+    const hold = holdNote(dir, member)
+    if (hold) lines.push(hold)
+  }
+  lines.push(...(await carryover(comms, local, member, threads, delivered, cliPath())))
+  return lines
+}
+
+export const NEXT_STEP_HINT = "Write every open thread's next step as your last action, then run it; a thread carrying a claim names the claim id in next_step or links."
+
+const modeHint = (s: SessionSettings): string => {
+  const cli = cliPath()
+  const hints: string[] = []
+  if (s.mode === 'agent') hints.push(`at a natural compact point, with no background subagent running, run ${cli} ready-compact --no-background; the human compacts`)
+  if (s.context === 'fresh') hints.push(`at a completion boundary, with no background subagent running, run ${cli} recycle --no-background for a fresh session`)
+  if (!hints.length) return ''
+  const text = hints.join('; ')
+  return ` ${text[0]!.toUpperCase()}${text.slice(1)}. ${NEXT_STEP_HINT}`
 }
 
 /**

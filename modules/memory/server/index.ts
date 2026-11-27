@@ -28,6 +28,8 @@ import { MemoryStore, hashContent, type MemoryInput } from './store.js'
 import { indexSubjects } from './subjects.js'
 import { frontmatterOf } from './frontmatter.js'
 import { sweep } from './sweep.js'
+import { confirmThread, listThreads, noteThread, openThread, proposeDone, toJson, type ListOptions, type NoteInput, type OpenInput, type Writer } from './thread.js'
+import { scopeOfCwd } from './constraints.js'
 import { verify } from './verify.js'
 import { MEMORY_UPSERTED, MEMORY_DELETED } from './types.js'
 
@@ -181,6 +183,19 @@ const mod: CortexModule = {
         if (n) refreshRules()
         return n
       },
+    })
+
+    // In-flight thread records (thread.ts): the CLI write path for a session and its subagents.
+    const threadDeps = (sessionId?: string) => ({ store: store!, journal: journal!, machine: machineId(), onIngested: publishCaptured(ctx), indexDir: ctx.dataDir, ...(sessionId ? { sessionId } : {}) })
+    ctx.capabilities.provide('memory.thread', {
+      open: (i: OpenInput, w: Writer, sessionId?: string) => openThread(threadDeps(sessionId), i, w),
+      note: (i: NoteInput, w: Writer, sessionId?: string) => noteThread(threadDeps(sessionId), i, w),
+      proposeDone: (i: Parameters<typeof proposeDone>[1], w: Writer, sessionId?: string) => proposeDone(threadDeps(sessionId), i, w),
+      confirm: (i: Parameters<typeof confirmThread>[1], w: Writer, sessionId?: string) => confirmThread(threadDeps(sessionId), i, w),
+      list: (o: ListOptions) => listThreads(store!, o),
+      // Same rows as `thread list --json`, so hooks read them in-process instead of starting the CLI.
+      listJson: (o: ListOptions & { cwd?: string }) =>
+        listThreads(store!, { ...o, ...(o.project === undefined && o.cwd ? { project: scopeOfCwd(o.cwd) } : {}) }).map(toJson),
     })
 
     // Journal records of this machine the graph lacks (cortex-memory verify); repair writes them in.

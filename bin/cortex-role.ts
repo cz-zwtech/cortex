@@ -12,6 +12,7 @@
  *                          --file sends a file or folder with the message (repeatable); it lands in the
  *                          receiving mailbox's inbox folder, on this node or another
  *   reply <msg-id> <text...> [--body-file <path> | -]
+ *   ack <msg-id>                        record a message as answered and send nothing (a note that needs no reply)
  *   close-return <domain>:<role>        an external role may no longer reply to my role (until I write to it again)
  *   inbox [--all]
  *   claim <msg-id> | check <msg-id> | done <msg-id>
@@ -21,6 +22,16 @@
  *   who [words...]                      no words: everyone on the bus; words: who should handle them
  *   who --mesh [--live] [--json]        every role on every node, with its address; --live: reachable with a live member
  *   debug [on|off]                      verbose output: delivery status, liveness, recipients, claims
+ *   session [mode interactive|agent | context keep|fresh | orchestrator <role>|none]
+ *                                       how this member's session runs (no args: show)
+ *   ready-compact --no-background       agent mode: if nothing would be lost, tell the orchestrator this
+ *                                       session is ready to compact, then hold new work until it lands
+ *   recycle --no-background [--reason <text>]
+ *                                       context fresh: if nothing would be lost, end this claude process so
+ *                                       the launcher starts a fresh one
+ *                          --no-background asserts no background subagent is running: the CLI cannot see them
+ *                          for both: write every open thread's next step as your last action, then run it;
+ *                          a thread carrying a claim names the claim id in next_step or links
  *
  * Normal output is the message and its sender. --verbose or CKN_COMMS_VERBOSE=1
  * turns on the detail for one command or one environment.
@@ -64,6 +75,8 @@ import { isVerbose, setVerbose } from '../modules/comms/server/verbose.js'
 import { messageLine } from '../modules/comms/server/session.js'
 import { presence, resolve } from '../modules/comms/server/directory.js'
 import { exitOnHelp } from '../core/help.js'
+import { readSettings, setSetting, settingsLine, holdNote } from '../modules/comms/server/sessionMode.js'
+import { readyCompact, readyEnv, recycle, sigterm, threadsFromCli } from '../modules/comms/server/readiness.js'
 
 // send and reply carry message text: only the arguments before it can ask for help.
 exitOnHelp(
@@ -72,8 +85,10 @@ exitOnHelp(
   join <role> [--create] [--as <name>] [--meta k=v,k=v] | leave <role> | move <from> <to> [--create] [--keep]
   create <role> | delete <role> | set k=v [k=v ...]
   send <to> <text...> [--notify] [--queue-anyway] [--body-file <path> | -] [--file <path>]...
-  reply <msg-id> <text...> [--body-file <path> | -] | close-return <domain>:<role>
+  reply <msg-id> <text...> [--body-file <path> | -] | ack <msg-id> | close-return <domain>:<role>
   claim <msg-id> | check <msg-id> | done <msg-id> | debug [on|off]
+  session [mode interactive|agent | context keep|fresh | orchestrator <role>|none]
+  ready-compact --no-background | recycle --no-background [--reason <text>]
   (see the header of bin/cortex-role.ts)`,
   ['send', 'reply'].includes(process.argv[2] ?? '') ? process.argv.slice(2, 4) : process.argv.slice(2),
 )
@@ -128,6 +143,8 @@ const force = bool('--force')
 const mesh = bool('--mesh')
 const liveOnly = bool('--live')
 const json = bool('--json')
+const noBackground = bool('--no-background')
+const reason = flag('--reason')
 const [cmd = 'whoami', ...rest] = args
 
 const { local, comms } = openComms(path.join(dataRoot(), 'comms'))
@@ -312,6 +329,12 @@ try {
       if (!r.ok) process.exit(1)
       break
     }
+    case 'ack': {
+      const id = rest[0] ?? die('usage: ack <msg-id>')
+      if (!(await comms.ack(me(), id))) die(`no message ${id} in your mailboxes`)
+      console.log(`acked ${id}: recorded as answered; nothing was sent`)
+      break
+    }
     case 'close-return': {
       const target = rest[0] ?? die('usage: close-return <domain>:<role>')
       const r = await comms.closeReturn(me(), target)
@@ -408,7 +431,35 @@ try {
       console.log('stood down; stop your watcher Monitor now (TaskStop)')
       break
     }
-        case 'watch': {
+    case 'session': {
+      const name = me()
+      const dir = path.join(dataRoot(), 'comms')
+      if (rest.length && rest.length !== 2) die('usage: session [mode interactive|agent | context keep|fresh | orchestrator <role>|none]')
+      const r = rest.length ? setSetting(dir, name, rest[0]!, rest[1]!) : readSettings(dir, name)
+      if ('error' in r) die(r.error)
+      else console.log(`${name}: ${settingsLine(r)}`)
+      break
+    }
+    case 'ready-compact':
+    case 'recycle': {
+      const name = me()
+      const deps = {
+        comms,
+        local,
+        dir: path.join(dataRoot(), 'comms'),
+        member: name,
+        threads: threadsFromCli(),
+        cwd: process.cwd(),
+        noBackground,
+      }
+      const r = cmd === 'ready-compact'
+        ? await readyCompact({ ...deps, where: readyEnv() })
+        : await recycle({ ...deps, reason: reason ?? 'completion boundary', ...(sessionId ? { sessionId } : {}), terminator: sigterm })
+      for (const l of r.lines) (r.ok ? console.log : console.error)(l)
+      if (!r.ok) process.exit(1)
+      break
+    }
+    case 'watch': {
       const name = me()
       // Under the Monitor's 30-minute cap, so the window, not the cap's kill, is the routine end.
       const deadline = Date.now() + (Number(process.env.CKN_WATCH_WINDOW_MS) || 29 * 60_000)
@@ -461,6 +512,8 @@ try {
             )
           }
           comms.markSeen(name, items.map((i) => i.id))
+          const hold = items.length ? holdNote(commsDir, name) : undefined
+          if (hold) console.log(`[comms] ${hold.replace(/^Cortex comms: /, '')}`)
         } catch (err) {
           // The bus being down is not a reason to exit: wait and retry. Exiting
           // here is how a V1 session went deaf without noticing (BUS-08).

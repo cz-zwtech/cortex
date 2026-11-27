@@ -39,7 +39,9 @@ const USAGE = `cortex-memory: inspect and correct the memory graph
   list [n] [--all]       most recent memories (default 10); --all includes retired ones
   show <id|name> [--history]
                          one memory in full; --history lists its versions from the journal
-  recall <query…>        run a query the way a prompt would, with the signals
+  recall <query…> [--all]
+                         run a query the way a prompt would, with the signals; --all includes
+                         other projects' threads
   quarantine             memories held by the secret gate, and why
   unquarantine <hash>    drop a held memory without ingesting it
   release <hash> [why]   mark a held memory a false positive; the next sweep ingests it
@@ -83,6 +85,18 @@ const USAGE = `cortex-memory: inspect and correct the memory graph
   standing list | <id> on|off | seed --from <MEMORY.md> [--section <regex>] [--apply]
                          standing rules load in every session; seed marks the memories an old
                          MEMORY.md indexed under its rules heading (a dry run without --apply)
+  thread open <name> [--project <scope>] --next "<text>" [--status S] [--pin]
+         [--waiting-on <member> --topic "<text>"]
+  thread note <name> [--next "<text>"] [--status S] [--result "<text>"] [--deliverable <path>]...
+         [--waiting-on <member> --topic "<text>"] [--project <scope>] [--via-subagent]
+  thread propose-done <name> --result "<text>" [--deliverable <path>]... [--project <scope>] [--via-subagent]
+  thread confirm <name> [--project <scope>]
+  thread list [--owner <member>] [--project <scope>] [--all] [--done] [--json]
+                         in-flight thread records, owned by the member, append-only (each entry
+                         keeps its time and writer). S is in-progress, waiting, blocked or parked;
+                         done-proposed comes from propose-done and done only from the owner's
+                         confirm. The project scope defaults to this directory's; list shows this
+                         project's open threads of this member, --all every project, --done done ones
 
 Read-only unless the verb says otherwise. Every verb goes through the module's
 declared capabilities, so this is also the contract's only real consumer.`
@@ -158,6 +172,26 @@ const actor = async (): Promise<string> => {
     }
   }
   return `${member ?? (session ? `session ${session.slice(0, 8)}` : 'cli')}@${machineId()}`
+}
+
+type ThreadView = { name: string; project: string; status: string; nextStep: string; waitingOn: { member: string; topic: string } | null }
+
+/**
+ * The member a thread belongs to: the one comms has bound this session to (what cortex-role whoami
+ * reads), else CKN_MEMBER, the name a launched session joins its role as.
+ */
+const member = async (): Promise<string> => {
+  const session = process.env.CLAUDE_CODE_SESSION_ID
+  const roles = caps.get<(s: string) => Promise<{ bound: boolean; member?: string }>>('comms.sessionRoles')
+  if (session && roles) {
+    try {
+      const r = await roles(session)
+      if (r.bound && r.member) return r.member
+    } catch {
+      /* comms is optional; fall through to the environment */
+    }
+  }
+  return process.env.CKN_MEMBER?.trim() || die('no member: this session is in no role (cortex-role join <role>) and CKN_MEMBER is unset')
 }
 
 type Row = { id: string; name: string; scope: string; machine: string; authoredAt: number; content: string; retiredAt?: number; retiredBy?: string; supersededBy?: string; retireWhy?: string }
@@ -241,7 +275,7 @@ switch (verb) {
   case 'recall': {
     const ei = rest.indexOf('--explain')
     const explainTarget = ei >= 0 ? rest[ei + 1] : undefined
-    const query = (ei >= 0 ? rest.filter((_, i) => i !== ei && i !== ei + 1) : rest).join(' ')
+    const query = (ei >= 0 ? rest.filter((_, i) => i !== ei && i !== ei + 1) : rest).filter((a) => a !== '--all').join(' ')
     if (!query) die('usage: cortex-memory recall <query…> [--explain <id|name>]')
     const { recall } = await import('../modules/memory/server/recall.js')
     const { lexicalSeed } = await import('../modules/memory/server/seed.js')
@@ -251,7 +285,17 @@ switch (verb) {
     const store = new MemoryStore(storage.db())
     indexSubjects(store)
     const resolved = resolveRoles(store, queryTerms(query))
-    const r = recall(query, { store, seeds: [lexicalSeed(store)], asOf: Date.now(), k: 10, resolved, ...(explainTarget ? { explain: explainTarget } : {}) })
+    const { scopeOfCwd } = await import('../modules/memory/server/constraints.js')
+    const r = recall(query, {
+      store,
+      seeds: [lexicalSeed(store)],
+      asOf: Date.now(),
+      k: 10,
+      resolved,
+      threadScope: scopeOfCwd(process.cwd()),
+      allThreadScopes: rest.includes('--all'),
+      ...(explainTarget ? { explain: explainTarget } : {}),
+    })
 
     // THE SIGNALS ARE THE POINT OF RUNNING THIS BY HAND. "Why did this surface?"
     // is the question, and a list of results without the scoring answers it no
@@ -789,6 +833,83 @@ switch (verb) {
     const mode = rest[1]
     if (mode !== 'on' && mode !== 'off') die('usage: cortex-memory standing list | <id> on|off | seed --from <MEMORY.md> [--apply]')
     out.push(st.set(sub, mode === 'on') ? `${sub} standing=${mode}` : `no memory with id ${sub}`)
+    break
+  }
+
+  case 'thread': {
+    const [sub, ...args] = rest
+    const THREAD_USAGE = 'usage: cortex-memory thread open|note|propose-done|confirm|list ... (cortex-memory help)'
+    const valueFlags = new Set(['--project', '--next', '--status', '--result', '--deliverable', '--waiting-on', '--topic', '--owner'])
+    for (const [i, a] of args.entries()) {
+      if (valueFlags.has(a) && (args[i + 1] === undefined || args[i + 1]!.startsWith('--'))) die(`${a} needs a value`)
+    }
+    const one = (f: string) => {
+      const i = args.lastIndexOf(f)
+      return i < 0 ? undefined : args[i + 1]
+    }
+    const many = (f: string) => args.flatMap((a, i) => (a === f ? [args[i + 1]!] : []))
+    const has = (f: string) => args.includes(f)
+    const name = args.find((a, i) => !a.startsWith('--') && !valueFlags.has(args[i - 1] ?? ''))
+    const { scopeOfCwd } = await import('../modules/memory/server/constraints.js')
+    const here = scopeOfCwd(process.cwd())
+    const api = need<{
+      open: (i: unknown, w: unknown, session?: string) => ThreadView
+      note: (i: unknown, w: unknown, session?: string) => ThreadView
+      proposeDone: (i: unknown, w: unknown, session?: string) => ThreadView
+      confirm: (i: unknown, w: unknown, session?: string) => ThreadView
+      list: (o: unknown) => ThreadView[]
+    }>('memory.thread')
+    const session = process.env.CLAUDE_CODE_SESSION_ID || undefined
+    const writer = async () => ({ member: await member(), ...(has('--via-subagent') ? { viaSubagent: true } : {}) })
+    const waitingOn = has('--waiting-on') || has('--topic') ? { waitingOn: { member: one('--waiting-on'), topic: one('--topic') } } : {}
+    const project = one('--project')
+    const run = (fn: () => ThreadView): ThreadView | undefined => {
+      try {
+        return fn()
+      } catch (err) {
+        if (err instanceof Error && (err.name === 'ThreadRefused' || err.name === 'ThreadHeld')) die(`cortex-memory thread: ${err.message}`)
+        throw err
+      }
+    }
+    const said = (t: ThreadView | undefined) => {
+      if (!t) return
+      const wait = t.waitingOn ? ` on ${t.waitingOn.member} about "${t.waitingOn.topic}"` : ''
+      out.push(`thread ${t.name} (${t.project}): ${t.status}${wait}; next: ${t.nextStep || '(none)'}`)
+    }
+    if (sub !== 'list' && !name) die(THREAD_USAGE)
+    if (sub === 'confirm' && has('--via-subagent')) die('cortex-memory thread: a subagent may not confirm a thread; it proposes done and the owner confirms')
+    const w = sub === 'list' ? undefined : await writer()
+    switch (sub) {
+      case 'open':
+        said(run(() => api.open({ name, project: project ?? here, next: one('--next') ?? die('open needs --next "<text>"'), status: one('--status'), pin: has('--pin'), ...waitingOn }, w, session)))
+        break
+      case 'note':
+        said(run(() => api.note({ name, project, here, next: one('--next'), status: one('--status'), result: one('--result'), deliverables: many('--deliverable'), ...waitingOn }, w, session)))
+        break
+      case 'propose-done':
+        said(run(() => api.proposeDone({ name, project, here, result: one('--result') ?? die('propose-done needs --result "<text>"'), deliverables: many('--deliverable') }, w, session)))
+        break
+      case 'confirm':
+        said(run(() => api.confirm({ name, project, here }, w, session)))
+        break
+      case 'list': {
+        const owner = one('--owner') ?? (await member())
+        const { toJson } = await import('../modules/memory/server/thread.js')
+        const ts = api.list({ owner, project: project ?? here, all: has('--all'), done: has('--done') })
+        if (has('--json')) {
+          out.push(JSON.stringify(ts.map((t) => toJson(t as never))))
+          break
+        }
+        if (!ts.length) out.push(`no open threads for ${owner}${has('--all') ? '' : ` in project ${project ?? here} (--all for every project)`}`)
+        for (const t of ts) {
+          said(t)
+          if (has('--all')) out.push(`    project ${t.project}`)
+        }
+        break
+      }
+      default:
+        die(THREAD_USAGE)
+    }
     break
   }
 

@@ -22,7 +22,8 @@
     "memory.sessionInfo",
     "memory.shapeOf",
     "memory.verify",
-    "memory.retire"
+    "memory.retire",
+    "memory.thread"
   ],
   "optional": [
     "comms"
@@ -133,6 +134,11 @@
       "event": "PostToolUse",
       "handler": "server/on-memory-write.ts",
       "order": 20
+    },
+    {
+      "event": "PreCompact",
+      "handler": "server/on-pre-compact.ts",
+      "order": 50
     }
   ],
   "routes": [],
@@ -185,7 +191,11 @@
     "test/update.test.ts",
     "test/retire.test.ts",
     "test/duplicates-cli.test.ts",
-    "test/stop-reminders.test.ts"
+    "test/stop-reminders.test.ts",
+    "test/thread.test.ts",
+    "test/thread-cli.test.ts",
+    "test/pre-compact.test.ts",
+    "test/thread-index.test.ts"
   ],
   "claudeImports": [
     "rules.md"

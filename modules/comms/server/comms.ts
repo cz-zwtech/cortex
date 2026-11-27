@@ -64,6 +64,8 @@ export type InboxItem = {
   /** Files that came with it, where they are on this node. */
   files?: Envelope['files']
   awaits?: Envelope['awaits']
+  /** Set when it is itself a reply: the message it answers. */
+  ref?: string
   /** From an external domain, through the gateway: data, never claimable. */
   foreign?: { domain: string; kind: string }
 }
@@ -494,6 +496,19 @@ export class Comms {
    * any member there can pick it up by its ref.
    */
   async reply(from: string, msgId: string, body: string): Promise<SendResult> {
+    const r = await this.replyOnce(from, msgId, body)
+    if (r.ok) this.local.markReplied(from, msgId)
+    return r
+  }
+
+  /** Record a message as answered without sending anything: for a note that needs no reply. */
+  async ack(member: string, msgId: string): Promise<boolean> {
+    if (!(await this.find(member, msgId))) return false
+    this.local.markReplied(member, msgId)
+    return true
+  }
+
+  private async replyOnce(from: string, msgId: string, body: string): Promise<SendResult> {
     const found = await this.find(from, msgId)
     if (!found) return { ok: false, outcome: `no message ${msgId} visible to ${from}` }
     const { reg } = await this.state()
@@ -558,6 +573,7 @@ export class Comms {
           ...(p.remote ? { node: this.label(view, p.remote.node), nodeId: p.remote.node } : {}),
           ...(p.files?.length ? { files: p.files } : {}),
           ...(p.awaits ? { awaits: p.awaits } : {}),
+          ...(p.ref ? { ref: p.ref } : {}),
           ...(p.foreign ? { foreign: { domain: p.foreign.domain, kind: p.foreign.kind } } : {}),
         })
       }
@@ -569,6 +585,7 @@ export class Comms {
         ...(p.remote ? { node: this.label(view, p.remote.node), nodeId: p.remote.node } : {}),
         ...(p.files?.length ? { files: p.files } : {}),
         ...(p.awaits ? { awaits: p.awaits } : {}),
+        ...(p.ref ? { ref: p.ref } : {}),
         ...(p.foreign ? { foreign: { domain: p.foreign.domain, kind: p.foreign.kind } } : {}),
       })
     }
@@ -832,6 +849,25 @@ export class Comms {
           .map((p) => p.id),
       })),
     }
+  }
+
+  /** Work this member holds (claimed or started, not done) in every role, with each message's text. Oldest first. */
+  async openClaims(member: string): Promise<InboxItem[]> {
+    const { reg } = await this.state()
+    const view = this.mesh?.()
+    const out: InboxItem[] = []
+    for (const role of reg.members.get(member)?.roles ?? []) {
+      const r = liveRole(reg, role)
+      if (!r) continue
+      const mailbox = await this.transport.read(ADDR.role(role))
+      for (const p of mailbox) {
+        if (p.type !== 'msg' || p.notify || epochOf(p, r) !== r.epoch) continue
+        const o = ownership(p.id, mailbox)
+        if ((o.state !== 'claimed' && o.state !== 'started') || o.owner !== member) continue
+        out.push({ id: p.id, from: this.fromLabel(view, p), to: p.to ?? role, body: p.body ?? '', stamp: p.stamp, notify: false, via: role, ownership: o })
+      }
+    }
+    return out.sort((a, b) => a.stamp - b.stamp || (a.id < b.id ? -1 : 1))
   }
 
   /** Every member on every machine the bus reaches. */

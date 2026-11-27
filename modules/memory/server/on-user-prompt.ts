@@ -170,6 +170,7 @@ const handler = (payload: unknown, ctx?: ModuleCtx) => {
         // Room for the repeats this session already has to be passed over.
         k: PROMPT_K * 2,
         minSimilarity: PROMPT_MIN_SIMILARITY,
+        ...(p.cwd ? { threadScope: scopeOfCwd(p.cwd) } : {}),
         ...extra,
       })
     let out = pass()

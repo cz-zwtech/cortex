@@ -15,6 +15,7 @@ import crypto from 'node:crypto'
  *   members/<name>.json   the members this machine has minted or adopted
  *   sessions.json         harness session id -> member name, a CACHE
  *   seen/<name>.json      message ids already delivered to that member
+ *   replied/<name>.json   message ids that member has replied to
  *
  * The sessions cache exists because only two hook events carry the title. It is
  * rewritten at every SessionStart and UserPromptSubmit, never used as an address
@@ -111,6 +112,18 @@ export class LocalIdentity {
     const all = this.seen(name)
     for (const id of ids) all.add(id)
     this.writeJson(this.file('seen', `${name}.json`), [...all])
+  }
+
+  /** Messages this member has replied to with `cortex-role reply`, by id. */
+  replied(name: string): Set<string> {
+    return new Set(this.readJson<string[]>(this.file('replied', `${name}.json`), []))
+  }
+
+  markReplied(name: string, id: string): void {
+    const all = this.replied(name)
+    if (all.has(id)) return
+    all.add(id)
+    this.writeJson(this.file('replied', `${name}.json`), [...all])
   }
 
   /** Answers a member owes elsewhere (Envelope.awaits), by key: reminded once, or answered. */

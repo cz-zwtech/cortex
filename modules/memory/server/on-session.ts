@@ -40,7 +40,8 @@ import { MemoryStore } from './store.js'
 import { drive, describeDrive, type DriveReport } from './drive.js'
 import { buildSessionContext } from './sessionContext.js'
 import { recordSurfacing } from './surfacing.js'
-import { activeSubjects, loadPrivacy, renderActiveSubjects } from './constraints.js'
+import { activeSubjects, loadPrivacy, renderActiveSubjects, scopeOfCwd } from './constraints.js'
+import { renderThreads } from './thread.js'
 import { indexSubjects } from './subjects.js'
 import { buildRestore } from './restore.js'
 
@@ -155,7 +156,29 @@ export const restoreBlock = (ctx: ModuleCtx, p: SessionPayload): string => {
   }
 }
 
-export const onSessionStart = (payload: unknown, ctx?: ModuleCtx) => {
+/**
+ * The member's open threads (thread.ts), done-proposed included until the owner confirms. The
+ * member is the one comms bound this session to at its own SessionStart (it runs first), else
+ * CKN_MEMBER.
+ */
+export const threadsBlock = async (ctx: ModuleCtx, p: SessionPayload, env: NodeJS.ProcessEnv = process.env): Promise<string> => {
+  try {
+    let member: string | undefined
+    const roles = ctx.capabilities.get<(s: string) => Promise<{ bound: boolean; member?: string }>>('comms.sessionRoles')
+    if (roles && p.session_id) {
+      const r = await roles(p.session_id).catch(() => undefined)
+      if (r?.bound) member = r.member
+    }
+    member ??= env.CKN_MEMBER?.trim() || undefined
+    if (!member) return ''
+    return renderThreads(new MemoryStore(ctx.db!), member, p.cwd ? scopeOfCwd(p.cwd) : undefined)
+  } catch (err) {
+    ctx.log(`open threads skipped: ${err instanceof Error ? err.message : String(err)}`)
+    return ''
+  }
+}
+
+export const onSessionStart = async (payload: unknown, ctx?: ModuleCtx) => {
   if (!ctx?.db) return undefined
   const sessionId = ((payload ?? {}) as SessionPayload).session_id
 
@@ -199,7 +222,8 @@ export const onSessionStart = (payload: unknown, ctx?: ModuleCtx) => {
     const hint = recallHint(built.included.length, new MemoryStore(ctx.db).countRecallable())
     const active = activeBlock(ctx, (payload ?? {}) as SessionPayload)
     const restored = restoreBlock(ctx, (payload ?? {}) as SessionPayload)
-    return { additionalContext: [restored, built.text, active, hint].filter(Boolean).join('\n\n') }
+    const threads = await threadsBlock(ctx, (payload ?? {}) as SessionPayload)
+    return { additionalContext: [restored, built.text, active, threads, hint].filter(Boolean).join('\n\n') }
   } catch (err) {
     ctx.log(`session context failed (session unaffected): ${err instanceof Error ? err.message : err}`)
     return undefined

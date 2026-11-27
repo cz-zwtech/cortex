@@ -130,3 +130,30 @@ test('an unknown event exits 0 and emits nothing — a hook must never break a s
   const { stdout } = await dispatch('NotAnEvent', {})
   assert.equal(stdout.trim(), '')
 })
+
+test('PreCompact emits its contributions as plain text, which Claude Code reads as compaction instructions', async () => {
+  const modules = await fs.mkdtemp(path.join(os.tmpdir(), 'cortex-hookout-mods-'))
+  try {
+    const dir = path.join(modules, 'keeper')
+    await fs.mkdir(path.join(dir, 'server'), { recursive: true })
+    await fs.writeFile(
+      path.join(dir, 'module.json'),
+      JSON.stringify({
+        name: 'keeper',
+        version: '1.0.0',
+        requiresCore: '>=2.0.0 <3.0.0',
+        subscribes: [{ event: 'PreCompact', handler: 'server/on-pre-compact.ts' }],
+      }),
+    )
+    await fs.writeFile(path.join(dir, 'server', 'index.ts'), 'export default {}\n')
+    await fs.writeFile(
+      path.join(dir, 'server', 'on-pre-compact.ts'),
+      "export default () => ({ additionalContext: 'Keep thread alpha.' })\n",
+    )
+    const payload = { session_id: 's1', trigger: 'manual', custom_instructions: null }
+    const { stdout } = await dispatch('PreCompact', payload, { CKN_MODULES_DIR: modules })
+    assert.equal(stdout, 'Keep thread alpha.')
+  } finally {
+    await fs.rm(modules, { recursive: true, force: true })
+  }
+})
