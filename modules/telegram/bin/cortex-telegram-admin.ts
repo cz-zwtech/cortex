@@ -3,8 +3,11 @@
  * cortex-telegram-admin: run as the service account, on the service node.
  *
  *   init --bot <id> --username @name --token bao:<path>#<KEY>|env:<NAME>
- *        --operator <name> --chat bao:<path>#<KEY>|env:<NAME> [--publish bao:..|env:..] [--force] [--no-verify]
- *                                          write telegram.json for one bot, explicitly: nothing has a default.
+ *        --operator <name> --chat bao:<path>#<KEY>|env:<NAME> [--publish bao:..|env:..]
+ *        [--triage <role>|none] [--force] [--no-verify]
+ *                                          write telegram.json for one bot, explicitly: nothing has a default
+ *                                          but the triage role, which is none unless the human names one
+ *                                          (an orchestrator role gets unowned operator messages as work).
  *                                          Then check every reference resolves, and that Telegram reports
  *                                          the named username for the token (getMe). Refuses to overwrite
  *                                          an existing telegram.json without --force
@@ -33,10 +36,11 @@ import { describeRef, resolver, type SecretRef } from '../server/secrets.js'
 import { TelegramChannel } from '../server/channel.js'
 import { openDb } from '../server/db.js'
 import { importLegacyGateway } from '../server/importer.js'
+import { SLUG } from '../server/gateway.js'
 import { exitOnHelp } from '../../../core/help.js'
 
 exitOnHelp(`usage: cortex-telegram-admin <command>   (as the service account, on the service node)
-  init --bot <id> --username @name --token <ref> --operator <name> --chat <ref> [--publish <ref>] [--force] [--no-verify]
+  init --bot <id> --username @name --token <ref> --operator <name> --chat <ref> [--publish <ref>] [--triage <role>|none] [--force] [--no-verify]
   check
   migrate --secrets-path P --username <bot>=@name [...] [--apply]
   import <legacy.sqlite3> [--bot dev] [--operator name]
@@ -89,7 +93,13 @@ switch (verb) {
       process.exit(2)
     }
     const publish = flag('--publish')
+    const triage = flag('--triage') ?? 'none'
+    if (triage !== 'none' && !SLUG.test(triage)) {
+      out({ error: `--triage: give a role name (an orchestrator role) or none, not ${JSON.stringify(triage)}` })
+      process.exit(2)
+    }
     const next = {
+      ...(triage === 'none' ? {} : { triageRole: triage }),
       http: publish ? { publishToken: ref(publish, '--publish') } : { listen: [] },
       bots: [{ id, default: true, poll: true, identity: { username }, token: ref(flag('--token'), '--token'), operators: [{ name: operator, chat: ref(flag('--chat'), '--chat') }], fallbackTo: operator }],
     }
@@ -97,7 +107,13 @@ switch (verb) {
     const resolve = resolver()
     const b = c.bots[0]!
     const token = resolve(b.token)
-    const report: Record<string, unknown> = { token: { from: describeRef(b.token), resolves: !!token }, chat: { from: describeRef(b.operators[0]!.chat), resolves: !!resolve(b.operators[0]!.chat) } }
+    const report: Record<string, unknown> = {
+      triage: c.triageRole
+        ? `${c.triageRole}: unowned operator messages go to it as work, other roles get a notice`
+        : 'none: every live role is asked to claim unowned operator messages, first claim wins',
+      token: { from: describeRef(b.token), resolves: !!token },
+      chat: { from: describeRef(b.operators[0]!.chat), resolves: !!resolve(b.operators[0]!.chat) },
+    }
     if (token && !process.argv.includes('--no-verify')) {
       try {
         const got = await new TelegramChannel(token).me()

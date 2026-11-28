@@ -23,6 +23,9 @@ npx tsx bin/cortex-install.ts
 Then start a Claude Code session and run `/cortex-status`. The install also puts the Cortex CLIs
 (`cortex-mesh`, `cortex-role` and those of the installed modules) in `~/.local/bin`.
 
+To run a long-running agent session (agent mode, the launcher, systemd and tmux), see "Session modes" in
+the [README](README.md); for the recipe, your agent reads [docs/agents/session-modes.md](docs/agents/session-modes.md).
+
 ## Shared Linux host with several users
 
 When more than one account on a machine runs Cortex, they share one checkout that every account can
@@ -87,7 +90,7 @@ cortex-mesh peers add 10.0.0.12:3021
 - `listen on` opens the daemon's port; `peers add <host:port>` dials a node. Either one starts the
   daemon. `listen off` together with removing the last peer (`cortex-mesh peers remove <host:port>`)
   stops it.
-- The alias names the node in addresses such as `home:pm`. It is kept in the node's mesh folder
+- The alias names the node in addresses such as `home:orchestrator`. It is kept in the node's mesh folder
   (`node.json`, with `port` and `host` if set), so every start uses it: from a session, from
   `ssh home 'cortex-mesh start'`, or from systemd. `cortex-mesh config` alone prints the settings.
 - The listener binds every interface (`0.0.0.0`) by default. On a host with several interfaces,
@@ -143,7 +146,7 @@ module named with `--with` (comma separated) also gets a role of its own name.
   address. A systemd user unit (`cortex-mesh.service`) keeps it up; the account needs linger
   (`loginctl enable-linger <account>`) for it to run without a login.
 - A service sends as a role's member, for example
-  `npx tsx bin/cortex-role.ts send home:pm --as service-1 --body-file <file>`.
+  `npx tsx bin/cortex-role.ts send home:orchestrator --as service-1 --body-file <file>`.
 - Container test: `test/sim/service.sh`.
 
 ## The telegram module
@@ -160,7 +163,7 @@ references to them. Without OpenBao, the references name environment variables:
 
 ```bash
 npx tsx modules/telegram/bin/cortex-telegram-admin.ts init --bot dev --username @my_cortex_bot \
-  --token env:TG_MY_BOT_TOKEN --operator me --chat env:TG_MY_CHAT_ID
+  --token env:TG_MY_BOT_TOKEN --operator alex --chat env:TG_MY_CHAT_ID
 ```
 
 With OpenBao, they name a KV path, which the module reads at start through `bao-run`:
@@ -168,8 +171,12 @@ With OpenBao, they name a KV path, which the module reads at start through `bao-
 ```bash
 npx tsx modules/telegram/bin/cortex-telegram-admin.ts init --bot dev --username @my_cortex_bot \
   --token bao:kv/cortex/secrets#TG_MY_BOT_TOKEN \
-  --operator me --chat bao:kv/cortex/secrets#TG_MY_CHAT_ID
+  --operator alex --chat bao:kv/cortex/secrets#TG_MY_CHAT_ID
 ```
+
+`--operator` is the person who talks to the bot. Add `--triage <role>` to name the role that sorts
+out operator messages no role owns (an orchestrator role), or leave it out for none, the default:
+every live role is asked and the first claim wins, so no orchestrator is needed. Ask the human which.
 
 `init` writes `~/.config/ckn/data/telegram/telegram.json` only after every reference resolves and
 Telegram reports the named username for the token. Then run the host:
@@ -184,10 +191,41 @@ systemctl --user daemon-reload && systemctl --user enable --now cortex-host.serv
   create (chmod 600) with the names it lists. With OpenBao references it loads the `bao-run` login
   (`BAO_ADDR`, `BAO_ROLE_ID`, `BAO_SECRET_ID`) from `~/.claude/.env`.
 - Sessions on any node reach it with `cortex-telegram` (or `/cortex-telegram`), over comms to the
-  role `telegram`.
+  role `telegram`, which the module joins when it starts.
+- Routing, the notices a session gets and how to answer them: [docs/agents/telegram.md](docs/agents/telegram.md).
 - More bots are more entries in `bots`. See [modules/telegram/README.md](modules/telegram/README.md)
   for the full configuration and what it refuses.
 - Container tests: `test/sim/telegram.sh`, `test/sim/telegram-multibot.sh`.
+
+## Private mind
+
+One mind across your own machines, synced through a central node. It is off until enabled on each
+node. Its settings are `~/.config/ckn/data/private-mind/mind.json`:
+
+```json
+{ "enabled": true, "central": "<central node id>" }
+```
+
+- `enabled`: false by default; nothing syncs from this node until it is true.
+- `central`: the node id (not the alias) of the node whose commits are the canonical lineage.
+  `cortex-mesh id` prints a node's id. Give every node the same value.
+- `archival` (optional): the node id that holds cold dialogue spans.
+- `syncEveryMin`: minutes between sync rounds, 15 by default.
+- `working.shapes`: memory shapes that stay home and travel only as a pointer, by default
+  `["workflow", "thread"]`.
+- `localRoles`: roles whose memories never leave their machine.
+- `localDirs`: absolute paths; memories scoped to or written under one stay home.
+
+Central serves the others from a long-running Cortex host (`npx tsx core/index.ts`, kept up by a
+systemd user unit or similar); it never syncs from session hooks. A node with no host running syncs
+from its session hooks: a one-shot `cortex-mind sync` at most every `syncEveryMin`.
+
+Before enabling, see what a first sync would send from a node, without sending anything:
+
+```bash
+npx tsx modules/private-mind/bin/cortex-mind.ts dry-run
+npx tsx modules/private-mind/bin/cortex-mind.ts status
+```
 
 ## Uninstall
 

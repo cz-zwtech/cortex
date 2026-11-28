@@ -131,3 +131,36 @@ test('memory subscribes to NO lifecycle events yet — parked by design', async 
     'hook subscribers wait for the dispatcher to survive a real harness UAT',
   )
 })
+
+test('the status line count follows a CLI sweep and an adopted bundle, not only a session start', async () => {
+  const os = await import('node:os')
+  const { Journal } = await import('../server/journal.js')
+  const { ingest } = await import('../server/ingest.js')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cortex-count-'))
+  try {
+    const db = new Database(':memory:')
+    MemoryStore.applySchema(db, SCHEMA)
+    const dataDir = path.join(root, 'data')
+    fs.mkdirSync(dataDir)
+    const ctx: ModuleCtx = { name: 'memory', dir: path.join(import.meta.dirname, '..'), db, dataDir, events: new EventBus(), capabilities: createCapabilities(), core: { version: '2.0.0', contract: '2.0.0' }, log: () => {} }
+    await mod.start?.(ctx)
+    const count = () => fs.readFileSync(path.join(dataDir, 'count'), 'utf-8')
+
+    const memDir = path.join(root, 'memory')
+    fs.mkdirSync(memDir)
+    fs.writeFileSync(path.join(memDir, 'queue-choice.md'), '---\nname: queue-choice\ndescription: The job queue is the log.\ntype: decision\n---\n\nThe job queue is the log.\n')
+    ctx.capabilities.get<(dir: string) => { ingested: number }>('memory.sweep')!(memDir)
+    assert.equal(count(), '1')
+
+    const other = new Database(':memory:')
+    MemoryStore.applySchema(other, SCHEMA)
+    const peer = { store: new MemoryStore(other), journal: new Journal({ dir: path.join(root, 'peer-journal'), machine: 'mach-b' }) }
+    const body = 'Cache entries live five minutes.'
+    ingest({ content: `---\nname: cache-ttl\ndescription: ${body}\ntype: decision\n---\n\n${body}\n`, body, slug: 'cache-ttl', scope: 'user', source: '/home/u/.claude/memory/cache-ttl.md', machine: 'mach-b', authoredAt: Date.now() }, peer)
+    ctx.capabilities.get<(records: unknown[]) => unknown>('memory.journalAdopt')!([...peer.journal.stream({})])
+    assert.equal(count(), '2')
+    await mod.stop?.(ctx)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

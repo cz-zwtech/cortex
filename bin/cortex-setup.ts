@@ -111,7 +111,7 @@ if (area === 'commands') {
   if (verb === 'check') {
     const c = check(repo)
     writePrefs(dataDir, { last: c })
-    console.log(c.behind ? `${c.behind} commit(s) behind origin/${c.branch}` : `up to date with origin/${c.branch} (${c.local.slice(0, 7)})`)
+    console.log(c.behind ? `${c.behind} commit(s) behind ${c.upstream}` : `up to date with ${c.upstream} (${c.local.slice(0, 7)})`)
   } else if (verb === 'skip') {
     const last = readPrefs(dataDir).last
     writePrefs(dataDir, { skipped: last?.remote })
@@ -128,6 +128,7 @@ if (area === 'commands') {
       if (r.status === 'updated') {
         console.log(`Cortex updated ${r.from} -> ${r.to}${r.depsReinstalled ? ' (dependencies reinstalled)' : ''}:`)
         for (const c of r.commits) console.log(`  ${c}`)
+        for (const n of r.news) console.log(`What is new (CHANGELOG.md): ${n.heading}${n.summary ? `\n  ${n.summary}` : ''}`)
         console.log('New sessions use it fully; this one picks up hook changes from its next prompt.')
       }
       // Commands are re-synced even when up to date: an install that skipped one (a name V1 held)

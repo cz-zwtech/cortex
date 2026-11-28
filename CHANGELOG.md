@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased: mesh lock fix
+
+- **comms.** The mesh daemon no longer exits when its log is busy. Every SQLite write transaction (mesh log, memory, private-mind) is now immediate, so it waits out another writer for busy_timeout instead of failing at once; a frame that still meets a busy log waits, in order, and is taken again once the lock clears. The gateway store gets the same 5 s busy_timeout as the others.
+
+## Unreleased: telegram routing
+
+- **telegram.** A routed operator message's notice opens with the routing facts: "Operator message for your role X (how it matched), inbound N. It is yours: read it and answer on Telegram.", then how to read it, then "The operator (name) expects an answer". The id comes before any command, so a clipped notice keeps it.
+- **telegram.** Owned and unowned notices open differently. A claim on a message already answered sends no "You claimed" notice; otherwise that notice goes as a notify, so another member of the role does not see it as unclaimed work.
+- **telegram.** An optional triage role (`triageRole`, set with `cortex-telegram-admin init --triage <role>|none`). None is the default and keeps the first-come claim request to every live role, so telegram needs no orchestrator. A named role gets unowned messages as work; the other live roles get a notice only.
+- **telegram.** A bot alert that no bot can carry goes to the triage role, or to every live role as a notice, instead of a fixed role name.
+- **telegram.** The module joins its member to the role `telegram` when it starts, so the role exists without `cortex-install --service`, and the member is a registered service member.
+- **comms.** Messages from a service member that a module running on this node registered are tagged `[service: <role>]`, without the claim or untrusted-peer framing. The tag comes only from that local registration: never from a member's metadata, never for a message from another node or through a gateway.
+- **comms.** A message line puts the id before the body. A clipped body ends with "(full text: cortex-role inbox --all)", in session delivery and in `cortex-role watch`.
+- **memory.** The status line's memory count is written after a CLI sweep and after a private mind bundle is applied, not only at session start.
+- **Docs.** The telegram command doc says a routed message is the role's to answer; `docs/agents/telegram.md` has setup and routing, with the real notices; INSTALL.md has a private mind section and the triage question. Examples use an operator name instead of "me".
+
+## Session modes and thread records (after 2.0.0)
+
+Nothing to do after updating: the defaults are unchanged, so a session you do not configure runs as before (interactive mode, context kept). Session modes are opt-in, for long-running agent sessions. See the README section "Session modes"; your agent reads [docs/agents/session-modes.md](docs/agents/session-modes.md) for the recipe.
+
+- **memory: thread records.** `cortex-memory thread open|note|propose-done|confirm|list` keeps each item a session has in flight: status, next step, who it waits on, deliverables. Records are append-only, scoped to the project, pass the secret gate, and only the owner confirms one done. A session starts with its open threads listed, and a compaction is told to keep them.
+- **comms: session settings.** `cortex-role session` shows and sets this member's `mode` (`interactive` or `agent`), `context` (`keep` or `fresh`) and `orchestrator` (a role). The launcher seeds them from `CKN_MODE`, `CKN_CONTEXT` and `CKN_ORCHESTRATOR`.
+- **comms: ready-compact.** In agent mode, `cortex-role ready-compact --no-background` checks that nothing would be lost (threads written this turn, nothing owed on the bus, work pushed), tells the orchestrator the session is ready, and holds new work until you run `/compact` in that terminal or 30 minutes pass.
+- **comms: recycle.** With context `fresh`, `cortex-role recycle --no-background` runs the same check, then ends the session so the launcher starts a fresh one. Open claims and replies to waiting threads are carried into the next session.
+- **comms: ack.** `cortex-role ack <id>` records a message as answered without sending a reply.
+- **bin/cortex-session.sh**, a launcher for long-running sessions: `--mode`, `--context`, `--orchestrator`, resume when a transcript exists, and a guarded recycle loop.
+- **/cortex-update** now names the new CHANGELOG entries it brought.
+
 ## 2.0.0
 
 A rewrite. Cortex is now a small core that plugs into Claude Code's hooks once, plus modules you install. Moving from V1: see [docs/migrating-from-v1.md](docs/migrating-from-v1.md), [docs/v1-features-in-v2.md](docs/v1-features-in-v2.md) and [docs/v1-purge.md](docs/v1-purge.md).

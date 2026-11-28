@@ -43,15 +43,38 @@ const hashFile = (f: string) => {
   }
 }
 
-export type Check = { branch: string; local: string; remote: string; behind: number; checkedAt: number }
+export type Check = { branch: string; upstream: string; local: string; remote: string; behind: number; checkedAt: number }
+
+const tryGit = (repo: string, ...args: string[]): string | undefined => {
+  try {
+    return git(repo, ...args)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Where this branch updates from: its configured upstream (a node switched to a staging branch
+ * tracks that remote), or `origin/<branch>` when none is set, as every install did before.
+ */
+export const upstreamOf = (repo: string, branch: string): { remote: string; remoteBranch: string; ref: string } => {
+  const remote = tryGit(repo, 'config', `branch.${branch}.remote`)
+  const merge = tryGit(repo, 'config', `branch.${branch}.merge`)
+  if (!remote || !merge) return { remote: 'origin', remoteBranch: branch, ref: `origin/${branch}` }
+  const remoteBranch = merge.replace(/^refs\/heads\//, '')
+  // Before the first fetch the tracking ref may not exist yet, so @{upstream} cannot resolve.
+  const ref = tryGit(repo, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}') ?? `${remote}/${remoteBranch}`
+  return { remote, remoteBranch, ref }
+}
 
 export const check = (repo: string, now = Date.now()): Check => {
   const branch = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')
-  git(repo, 'fetch', '--quiet', 'origin', branch)
+  const up = upstreamOf(repo, branch)
+  git(repo, 'fetch', '--quiet', up.remote, up.remoteBranch)
   const local = git(repo, 'rev-parse', 'HEAD')
-  const remote = git(repo, 'rev-parse', `origin/${branch}`)
-  const behind = Number(git(repo, 'rev-list', '--count', `HEAD..origin/${branch}`))
-  return { branch, local, remote, behind, checkedAt: now }
+  const remote = git(repo, 'rev-parse', up.ref)
+  const behind = Number(git(repo, 'rev-list', '--count', `HEAD..${up.ref}`))
+  return { branch, upstream: up.ref, local, remote, behind, checkedAt: now }
 }
 
 export type ModuleStep = { module: string; dir: string; command: string }
@@ -103,9 +126,32 @@ const defaultSteps: Steps = {
   },
 }
 
+export type News = { heading: string; summary: string }
+
+/** The CHANGELOG.md sections in `after` whose headings `before` lacks, each with its first paragraph. */
+export const newEntries = (before: string, after: string): News[] => {
+  const sections = (text: string) =>
+    text.split(/^(?=## )/m).filter((s) => s.startsWith('## ')).map((s) => {
+      const [head, ...body] = s.split('\n')
+      const summary = body.join('\n').trim().split(/\n\s*\n/)[0] ?? ''
+      const flat = summary.replace(/\s+/g, ' ').trim()
+      return { heading: head!.slice(3).trim(), summary: flat.length > 400 ? `${flat.slice(0, 399)}…` : flat }
+    })
+  const known = new Set(sections(before).map((s) => s.heading))
+  return sections(after).filter((s) => !known.has(s.heading))
+}
+
+const showChangelog = (repo: string, rev: string): string => {
+  const r = spawnSync('git', ['-C', repo, 'show', `${rev}:CHANGELOG.md`], { encoding: 'utf-8', timeout: 10_000 })
+  return r.status === 0 ? r.stdout : ''
+}
+
+/** What the update brought, from the changelog; a missing or unreadable one says nothing. */
+export const changelogNews = (repo: string, from: string, to: string): News[] => newEntries(showChangelog(repo, from), showChangelog(repo, to))
+
 export type UpdateResult =
   | { status: 'up-to-date'; at: string }
-  | { status: 'updated'; from: string; to: string; commits: string[]; depsReinstalled: boolean }
+  | { status: 'updated'; from: string; to: string; commits: string[]; depsReinstalled: boolean; news: News[] }
   | { status: 'refused'; reason: string }
 
 export const update = (repo: string, stateDir: string, steps: Steps = defaultSteps): UpdateResult => {
@@ -128,8 +174,8 @@ export const update = (repo: string, stateDir: string, steps: Steps = defaultSte
   const lockfile = path.join(repo, 'package-lock.json')
   const before = hashFile(lockfile)
   try {
-    const commits = git(repo, 'log', '--oneline', `HEAD..origin/${c.branch}`).split('\n').filter(Boolean)
-    git(repo, 'merge', '--ff-only', '--quiet', `origin/${c.branch}`)
+    const commits = git(repo, 'log', '--oneline', `HEAD..${c.upstream}`).split('\n').filter(Boolean)
+    git(repo, 'merge', '--ff-only', '--quiet', c.upstream)
     try {
       const depsChanged = hashFile(lockfile) !== before
       if (depsChanged) {
@@ -146,7 +192,7 @@ export const update = (repo: string, stateDir: string, steps: Steps = defaultSte
         }
       }
       steps.postUpdate(repo)
-      return { status: 'updated', from: c.local.slice(0, 7), to: c.remote.slice(0, 7), commits, depsReinstalled: depsChanged }
+      return { status: 'updated', from: c.local.slice(0, 7), to: c.remote.slice(0, 7), commits, depsReinstalled: depsChanged, news: changelogNews(repo, c.local, c.remote) }
     } catch (err) {
       git(repo, 'reset', '--hard', '--quiet', c.local)
       throw new Error(`${err instanceof Error ? err.message : String(err)}; the checkout was reset to ${c.local.slice(0, 7)}`)

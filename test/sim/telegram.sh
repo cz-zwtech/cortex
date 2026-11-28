@@ -66,7 +66,7 @@ waitcheck "the page fell back to the operator on Telegram" 30 fell
 echo "== the operator replies to it: routed to globex-dev, read as a file with cortex-telegram"
 mid=$(Z "grep 'GPU missing' /tmp/tg/fake-dev-sent.jsonl | head -1 | sed 's/.*\"message_id\":\([0-9]*\).*/\1/'")
 Z "curl -s -X POST -d '{\"update_id\":1,\"message\":{\"message_id\":9,\"chat\":{\"id\":555},\"from\":{\"id\":555},\"text\":\"rebooting it now \$(id)\",\"reply_to_message\":{\"message_id\":$mid}}}' http://127.0.0.1:8081/control/fake-dev/push" >/dev/null
-woke() { U alex "$ROLE inbox --as globex-dev-1 --all" | grep -q 'Operator reply stored as inbound'; }
+woke() { U alex "$ROLE inbox --as globex-dev-1 --all" | grep -q 'Operator message for your role'; }
 waitcheck "globex-dev-1 is told a reply is stored, by reference" 30 woke
 check "... with no operator text in the message" bash -c "! docker exec $P-node-a runuser -l alex -c 'cd /srv/cortex/cortex-v2-deploy; $ROLE inbox --as globex-dev-1 --all' | grep -q 'rebooting'"
 inb=$(U alex "$ROLE inbox --as globex-dev-1 --all" | grep -o 'replies --id [0-9]*' | head -1 | awk '{print $3}')
@@ -82,7 +82,7 @@ awaited() { Z "[ \"\$(cat /tmp/await.rc 2>/dev/null)\" = 0 ] && grep -q 'second 
 waitcheck "await returned the first reply after --since, with exit 0" 60 awaited
 check "the watcher never showed a command result" bash -c "! docker exec $P-node-a grep -q commandResult /tmp/watch-globex.log"
 # The watcher prints on its own schedule: await returning first is no proof it has not yet.
-wokeup() { Z "grep -q 'Operator reply stored as inbound' /tmp/watch-globex.log"; }
+wokeup() { Z "grep -q 'Operator message for your role' /tmp/watch-globex.log"; }
 waitcheck "... but did show the human wake-up" 20 wokeup
 Z "pkill -f 'cortex-role.ts watch' || true"
 

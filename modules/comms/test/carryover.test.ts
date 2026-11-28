@@ -50,7 +50,7 @@ test('a reply that is also new is pointed to, not repeated; unreadable records c
   r.setThreads([fresh('w', { status: 'waiting', waiting_on: { member: 'pm1', topic: 't', since: Date.now() - 1_000 } })])
   await r.pm.send('pm1', 'crew1', 'fresh news')
   const out = (await r.start())!.additionalContext!
-  assert.match(out, /- pm\/pm1: fresh news/)
+  assert.match(out, /- pm\/pm1 \(id \S+\): fresh news/)
   assert.match(out, /  pm\/pm1 \(id \S+, in the messages above\)/)
 
   const broken = await configured()

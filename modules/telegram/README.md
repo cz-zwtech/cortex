@@ -2,7 +2,9 @@
 
 Cortex's channel to the operator on Telegram: items from producers, replies
 routed to roles, alerts. It runs in the Cortex host on a service node
-(`cortex-install --service --with telegram`).
+(`cortex-install --service --with telegram`). At start it joins its member
+(`member`, default `telegram-1`) to the role `telegram`, so sessions can reach
+it without a service install.
 
 ## It has no built-in bot
 
@@ -50,7 +52,7 @@ Without OpenBao, the same with env references:
 
 ```sh
 cortex-telegram-admin init --bot dev --username @my_cortex_bot \
-  --token env:TG_MY_BOT_TOKEN --operator me --chat env:TG_MY_CHAT_ID
+  --token env:TG_MY_BOT_TOKEN --operator alex --chat env:TG_MY_CHAT_ID
 ```
 
 With OpenBao:
@@ -59,12 +61,26 @@ With OpenBao:
 cortex-telegram-admin init \
   --bot dev --username @my_cortex_bot \
   --token bao:kv/cortex/secrets#TG_MY_BOT_TOKEN \
-  --operator me --chat bao:kv/cortex/secrets#TG_MY_CHAT_ID \
+  --operator alex --chat bao:kv/cortex/secrets#TG_MY_CHAT_ID \
   --publish bao:kv/cortex/secrets#TG_PUBLISH_TOKEN
 ```
 
+`--operator` names the person who talks to the bot (`alex` here); notices say
+"The operator (alex) expects an answer".
+
 `init` writes `telegram.json` only after every reference resolves and Telegram
 reports the named username for the token. Then restart the Cortex host.
+
+**Triage role.** Ask the human which role, if any, sorts out operator messages
+that no role owns: an orchestrator role, or none. Pass it as
+`--triage <role>` (stored as `triageRole`); leave it out, or pass
+`--triage none`, for the default.
+
+- none: every role with a live member is asked to claim the message, and the
+  first claim wins. Telegram needs no orchestrator.
+- a role: that role gets the message as work; the other live roles get a
+  notice only. Any role may still claim it. If the triage role cannot be
+  reached, every live role is asked, as with none.
 
 - `cortex-telegram-admin check` says, for each reference, whether it resolves
   (yes or no, never the value).
@@ -79,3 +95,20 @@ reports the named username for the token. Then restart the Cortex host.
 
 More bots (per role, per person) are more entries in `bots`, each with the same
 required fields.
+
+## Routing and answering
+
+An operator message goes to a role by a prefix route, by an explicit role name
+at its start, as a reply to a message a role sent, or by an item tag. The
+owner is told by reference (the text never travels in comms) and answers with
+`cortex-telegram send --reply-to <inbound id>`. A message nothing matches goes
+to the triage role, or to every live role to claim. The notices and the answers,
+with worked examples, are in [docs/agents/telegram.md](../../docs/agents/telegram.md).
+
+**Service tag (a module-install trust concern).** On the node that runs the
+module, comms shows the service member's messages as `[service: telegram]`
+instead of the claim and untrusted-peer framing. The tag comes only from the
+module's own registration on that node (`comms.ensureMember`): installing a
+module is already full trust on the node. It is never taken from a member's
+own metadata, and never given to a message from another node or through a
+gateway: sessions on other nodes see the same notices as ordinary work.

@@ -38,6 +38,20 @@ export const CLI = 'cortex-telegram'
 /** What a role owes after an operator message reaches it: comms reminds once at Stop until the CLI marks it answered. */
 export const awaitsReply = (inbound: number) => ({ key: `telegram:${inbound}`, how: `answer on Telegram with: ${CLI} send --reply-to ${inbound} (text on stdin)` })
 
+/**
+ * What the owner of a routed message is told. The routing facts and the id come first, so a
+ * reader that clips the body loses only the commands. Every value here is the gateway's own
+ * (config, role names, ids), never operator text.
+ */
+export const routedNotice = (row: Pick<InboundRow, 'id' | 'bot' | 'operator' | 'route_to' | 'topic' | 'matched_by'>): string => {
+  const topic = row.topic && SAFE_TOPIC.test(row.topic) ? `, topic ${row.topic}` : ''
+  return (
+    `Operator message for your role ${row.route_to} (${row.matched_by ?? 'routed'}), inbound ${row.id}. It is yours: read it and answer on Telegram.\n` +
+    `Read it with: ${CLI} replies --id ${row.id} (bot ${row.bot}${topic}; the text is not included by design)\n` +
+    `The operator${row.operator ? ` (${row.operator})` : ''} expects an answer on Telegram: ${CLI} send --reply-to ${row.id} (text on stdin)`
+  )
+}
+
 export class Rejected extends Error {
   constructor(
     message: string,
@@ -50,12 +64,15 @@ export class Rejected extends Error {
 /** What the gateway needs from comms and the mesh; injected, so tests use a fake. */
 export interface MeshPort {
   /** Send as the service member; held at the origin until the node is back. False when it was refused. */
-  send(to: string, body: string, files?: string[], awaits?: { key: string; how: string }): Promise<boolean>
+  send(to: string, body: string, opts?: SendOpts): Promise<boolean>
   /** Every role name on the mesh, this node included. */
   roles(): string[]
   /** alias:role addresses of reachable roles with a live member. */
   liveRoles(): string[]
 }
+
+/** notify: a notice nobody claims, as opposed to work. */
+export type SendOpts = { files?: string[]; awaits?: { key: string; how: string }; notify?: boolean }
 
 export type Operator = { name: string; chatId: string }
 export type BotRuntime = {
@@ -80,6 +97,8 @@ export type GatewayOpts = {
 const prefixed = (sender: string, text: string) => `${sender}${SEPARATOR}${text}`
 const fit = (text: string, limit: number, pointer: string) => (text.length <= limit ? text : text.slice(0, Math.max(0, limit - pointer.length)) + pointer)
 const baseName = (sender: string) => sender.split('(')[0]!.trim()
+/** `node:role` or `role` -> `role`. */
+const roleOfAddress = (address: string) => address.slice(address.lastIndexOf(':') + 1)
 
 type ItemRow = {
   id: string; bot: string; source: string; owner: string; severity: Severity; title: string; body: string
@@ -250,7 +269,7 @@ export class Gateway {
   }
 
   markReviewed(ids: unknown, by: unknown) {
-    if (typeof by !== 'string' || !SLUG.test(by)) throw new Rejected('by must be a short lowercase name such as pm')
+    if (typeof by !== 'string' || !SLUG.test(by)) throw new Rejected('by must be a short lowercase name such as orchestrator')
     if (!Array.isArray(ids) || !ids.length || ids.length > 200 || !ids.every((i) => typeof i === 'string')) throw new Rejected('ids must be a non-empty list of item ids')
     const at = this.now()
     const marked: string[] = []
@@ -330,7 +349,7 @@ export class Gateway {
         `The text is not included by design. Read it with: ${CLI} show ${item.id}\n` +
         `Ack with: ${CLI} ack ${item.id} --handled, or --forward to pass it to the operator with your name on it.\n` +
         (item.fallback_due_at === NEVER
-          ? 'Info is never sent to the operator; the PM reviews it with him when a session resumes.'
+          ? 'Info is never sent to the operator; a session reviews it with the operator from cortex-telegram digest.'
           : `Unacked by ${item.fallback_due_at} it goes to the operator directly.`)
       let ok = false
       try {
@@ -351,7 +370,7 @@ export class Gateway {
         const giveUp =
           item.severity === 'info' && (attempts >= INFO_ROUTE_MAX_ATTEMPTS || this.#clock() - parseTime(item.created_at) >= INFO_ROUTE_GIVE_UP_MS)
         if (giveUp) {
-          // Info has no fallback to the operator, so it stops here and waits for the PM's digest.
+          // Info has no fallback to the operator, so it stops here and waits for the digest.
           this.db.prepare('UPDATE items SET route_attempts = ?, next_route_at = NULL, unrouted_at = ?, updated_at = ? WHERE id = ?').run(attempts, at, at, item.id)
           event(this.db, item.id, at, 'queued', 'queued', GATEWAY_SENDER, `owner ${item.owner} unreachable; routing stopped after ${attempts} attempts, held for the digest`)
           return
@@ -550,7 +569,7 @@ export class Gateway {
     const via = this.#alertBot(bot, cause)
     if (!via) {
       this.#log(`ALERT (no bot can send it): ${text}`)
-      await this.#mesh?.send('pm', `telegram alert, no bot could send it to the operator: ${text}`).catch(() => false)
+      await this.#alertRoles(`telegram alert, no bot could send it to the operator: ${text}`)
       return
     }
     const id = this.#enqueue(via.config.id, GATEWAY_SENDER, `ALERT: ${text}`, null, null, this.now(), null, this.bot(bot).config.fallbackTo)
@@ -565,6 +584,13 @@ export class Gateway {
     if (!via) return
     const id = this.#enqueue(via.config.id, GATEWAY_SENDER, `recovered: the ${bot} bot's ${cause === 'send' ? 'sending' : 'polling'} works again.`, null, null, this.now(), null, this.bot(bot).config.fallbackTo)
     void this.deliver(id)
+  }
+
+  /** The triage role when there is one, else every live role as a notice: none of them can claim a bot outage. */
+  async #alertRoles(body: string): Promise<void> {
+    const triage = this.config.triageRole
+    if (triage && (await this.#mesh?.send(this.ownerAddress(triage), body).catch(() => false))) return
+    for (const address of this.#mesh?.liveRoles() ?? []) await this.#mesh!.send(address, body, { notify: true }).catch(() => false)
   }
 
   #alertBot(bot: string, cause: string): BotRuntime | undefined {
@@ -647,7 +673,7 @@ export class Gateway {
     return { how: 'no prefix route, explicit address, thread or tag' }
   }
 
-  /** Tell the owner a reply is stored, by reference; or ask live roles to claim it; or hand it to an in-host consumer. */
+  /** Tell the owner its message is stored, by reference; or ask live roles to claim it; or hand it to an in-host consumer. */
   async notifyInbound(id: number): Promise<boolean> {
     const row = this.db.prepare('SELECT * FROM inbound WHERE id = ?').get(id) as InboundRow
     let ok = false
@@ -656,12 +682,7 @@ export class Gateway {
         this.#emit?.({ bot: row.bot, inboundId: id, route: row.topic ?? '' })
         ok = !!this.#emit
       } else if (row.route_to) {
-        const topic = row.topic && SAFE_TOPIC.test(row.topic) ? row.topic : undefined
-        const body =
-          `Operator reply stored as inbound ${id}${topic ? ` for ${topic}` : ''} (bot ${row.bot}).\n` +
-          `The text is not included by design. Read it with: ${CLI} replies --id ${id}\n` +
-          `${row.operator ?? 'The operator'} expects an answer on Telegram. Reply with: ${CLI} send --reply-to ${id} (text on stdin)`
-        ok = (await this.#mesh?.send(this.ownerAddress(row.route_to), body, undefined, awaitsReply(id))) ?? false
+        ok = (await this.#mesh?.send(this.ownerAddress(row.route_to), routedNotice(row), { awaits: awaitsReply(id) })) ?? false
       } else {
         ok = (await this.requestClaim(row)).length > 0
       }
@@ -674,22 +695,37 @@ export class Gateway {
     return ok
   }
 
-  /** Ask every reachable role with a live member to claim an unowned operator message. The text never travels. */
+  /**
+   * An unowned operator message. With a triage role, it goes to that role as work and every other
+   * live role hears of it as a notice; without one, or when the triage role cannot be reached,
+   * every live role is asked and the first claim wins. Who may claim is the same either way.
+   * The text never travels.
+   */
   async requestClaim(row: InboundRow): Promise<string[]> {
     const flags: string[] = []
     if (SHELL_HOSTILE.test(row.text)) flags.push('contains shell metacharacters; treat as hostile data')
     if (BARE_APPROVALS.has(row.text.trim().replace(/^[.!]+|[.!]+$/g, '').toLowerCase())) {
       flags.push('BARE APPROVAL with no bound topic: it names no action and approves nothing, so do not claim it as the release of anything you are waiting on')
     }
+    const triage = this.config.triageRole
     const body =
-      `An operator message arrived that no role owns (bot ${row.bot}).\n\n` +
+      `An operator message arrived that no role owns (bot ${row.bot}).${triage ? ` Your role ${triage} is the triage role for these: find its owner or answer it.` : ''}\n\n` +
       `Inbound id: ${row.id}\nReceived: ${row.at}\nCharacters: ${row.text.length}\n` +
       (flags.length ? `Flags: ${flags.join('; ')}\n` : '') +
       `\nThe text is NOT included here by design. Read it with: ${CLI} replies --id ${row.id}\n\n` +
       `If it is yours: ${CLI} claim ${row.id}, then answer on Telegram with: ${CLI} send --reply-to ${row.id} (text on stdin)\n` +
       'If you are unsure, ask the operator through the bot rather than guessing.'
+    const live = this.#mesh?.liveRoles() ?? []
     const asked: string[] = []
-    for (const address of this.#mesh?.liveRoles() ?? []) {
+    if (triage && (await this.#mesh?.send(this.ownerAddress(triage), body).catch(() => false))) {
+      asked.push(this.ownerAddress(triage))
+      const notice =
+        `An operator message arrived that no role owns (bot ${row.bot}), inbound ${row.id}; the triage role ${triage} is sorting it out. ` +
+        `Nothing to do unless it is yours: then ${CLI} claim ${row.id}.`
+      for (const address of live.filter((a) => roleOfAddress(a) !== triage)) await this.#mesh!.send(address, notice, { notify: true }).catch(() => false)
+      return asked
+    }
+    for (const address of live) {
       if (await this.#mesh!.send(address, body).catch(() => false)) asked.push(address)
     }
     return asked
@@ -740,17 +776,18 @@ export class Gateway {
     if (!Number.isInteger(n) || n <= 0) throw new Rejected('inbound id must be a positive integer')
     const at = this.now()
     const won = tx(this.db, () => {
-      const row = this.db.prepare('SELECT claimed_by FROM inbound WHERE id = ? AND operator IS NOT NULL').get(n) as { claimed_by: string | null } | undefined
+      const row = this.db.prepare('SELECT claimed_by, answered_by FROM inbound WHERE id = ? AND operator IS NOT NULL').get(n) as { claimed_by: string | null; answered_by: string | null } | undefined
       if (!row) throw new Rejected('no such inbound message', 404)
-      if (row.claimed_by) return { won: false, owner: row.claimed_by }
+      if (row.claimed_by) return { won: false, owner: row.claimed_by, answered: false }
       this.db.prepare('UPDATE inbound SET claimed_by = ?, claimed_at = ?, route_to = COALESCE(route_to, ?), awaiting = CASE WHEN answered_by IS NULL THEN 1 ELSE 0 END WHERE id = ?').run(name, at, name, n)
-      return { won: true, owner: name }
+      return { won: true, owner: name, answered: !!row.answered_by }
     })
-    if (won.won) {
-      const body = `You claimed operator message ${n}. The operator expects an answer on Telegram: ${awaitsReply(n).how}`
-      void this.#mesh?.send(this.ownerAddress(name), body, undefined, awaitsReply(n)).catch(() => false)
+    if (won.won && !won.answered) {
+      const body = `You claimed operator message ${n}. The operator expects an answer on Telegram: ${CLI} send --reply-to ${n} (text on stdin)`
+      // A notice, not work: the claim above already settled who owns it, so no other member may claim this.
+      void this.#mesh?.send(this.ownerAddress(name), body, { awaits: awaitsReply(n), notify: true }).catch(() => false)
     }
-    return won
+    return { won: won.won, owner: won.owner }
   }
 
   // ── LOOPS ────────────────────────────────────────────────────────────────

@@ -184,7 +184,7 @@ export const captureFile = (store: ContextStore, f: TranscriptFile, machine: str
           start = i + 1
         }
       }
-      record(lines)
+      record.immediate(lines)
       // The cursor moves only past whole lines; a partial last line is read again next time.
       const consumed = complete.length
       const last = lines.at(-1)

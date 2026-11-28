@@ -7,7 +7,7 @@ import { after, test } from 'node:test'
 
 import { apply, decline, detect } from '../core/statuslineSetup.js'
 import { statuslineLine, updateLine } from '../core/offers.js'
-import { update, writePrefs } from '../core/update.js'
+import { check, newEntries, update, writePrefs } from '../core/update.js'
 import { lockPath } from '../core/updateLock.js'
 import { isolatedEnv } from './isolatedEnv.js'
 
@@ -108,7 +108,7 @@ test('the session is asked once: a decline is remembered, and V2 says nothing', 
 
 test('update offers follow the mode, and a skipped version is not offered again', () => {
   const data = tmp()
-  const last = { branch: 'v2/main', local: 'a', remote: 'b', behind: 2, checkedAt: Date.now() }
+  const last = { branch: 'v2/main', upstream: 'origin/v2/main', local: 'a', remote: 'b', behind: 2, checkedAt: Date.now() }
   writePrefs(data, { last })
   assert.match(updateLine(data)!, /Ask the user once.*\/cortex-update/)
   writePrefs(data, { mode: 'auto' })
@@ -154,6 +154,21 @@ test('update fast-forwards, runs the post-update steps, and releases the lock', 
   assert.equal(fs.existsSync(lockPath(g.state)), false)
 })
 
+test('an update names the changelog entries it brought, with their first paragraph', () => {
+  const g = repos()
+  const log = (body: string) => {
+    fs.writeFileSync(path.join(g.origin, 'CHANGELOG.md'), body)
+    sh(g.origin, 'git add . && git commit -qm changelog')
+  }
+  log('# Changelog\n\n## 2.0.0\n\nA rewrite.\n')
+  sh(g.work, 'git pull -q')
+  log('# Changelog\n\n## Session modes\n\nNothing to do:\ndefaults are unchanged.\n\n- details\n\n## 2.0.0\n\nA rewrite.\n')
+  const r = update(g.work, g.state, { backup: () => ({ file: 'b' }), installDeps: () => {}, postUpdate: () => {} })
+  assert.ok(r.status === 'updated')
+  assert.deepEqual(r.news, [{ heading: 'Session modes', summary: 'Nothing to do: defaults are unchanged.' }])
+  assert.deepEqual(newEntries('', '# Changelog\n'), [], 'no sections, no news')
+})
+
 test('a changed lockfile installs dependencies aside and swaps them in', () => {
   const g = repos()
   fs.mkdirSync(path.join(g.work, 'node_modules'))
@@ -184,6 +199,30 @@ test('a dirty checkout is refused, and a failed step resets to where it was', ()
   assert.throws(() => update(g.work, g.state, { backup: () => ({ file: 'b' }), installDeps: () => {}, postUpdate: () => { throw new Error('install broke') } }), /reset to/)
   assert.equal(sh(g.work, 'git rev-parse HEAD'), before)
   assert.equal(fs.existsSync(lockPath(g.state)), false)
+})
+
+test('update follows the branch upstream, here a second remote, not origin', () => {
+  const g = repos()
+  const root = path.dirname(g.origin)
+  sh(root, 'git clone -q --bare origin mirror && git -C mirror branch staging v2/main')
+  sh(g.work, `git remote add mirror ${path.join(root, 'mirror')} && git fetch -q mirror && git checkout -q -B staging --track mirror/staging`)
+  sh(root, 'git clone -q -b staging mirror other && cd other && git config user.email t@t && git config user.name t && echo s > staged.txt && git add . && git commit -qm staged && git push -q')
+  g.push('main-only.txt', 'm')
+  const r = update(g.work, g.state, { backup: () => ({ file: 'b' }), installDeps: () => {}, postUpdate: () => {} })
+  assert.equal(r.status, 'updated')
+  assert.ok(fs.existsSync(path.join(g.work, 'staged.txt')), 'took the upstream commit')
+  assert.ok(!fs.existsSync(path.join(g.work, 'main-only.txt')), 'origin was not merged')
+  assert.equal(check(g.work).upstream, 'mirror/staging')
+})
+
+test('with no upstream set, update falls back to origin/<branch>', () => {
+  const g = repos()
+  sh(g.work, 'git branch -q --unset-upstream')
+  g.push('feature.txt', 'new')
+  assert.equal(check(g.work).upstream, 'origin/v2/main')
+  const r = update(g.work, g.state, { backup: () => ({ file: 'b' }), installDeps: () => {}, postUpdate: () => {} })
+  assert.equal(r.status, 'updated')
+  assert.ok(fs.existsSync(path.join(g.work, 'feature.txt')))
 })
 
 test('while an update holds the lock, the hook dispatcher exits quietly', () => {

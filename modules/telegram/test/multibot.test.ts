@@ -87,11 +87,18 @@ test('a dead token alerts through ANOTHER bot with the same operator (addition A
   assert.match(channels.home!.sent[0]!.text, /ALERT: the dev bot stopped listening: Telegram refused its token .*TG_DEV/)
 })
 
-test('with no other bot to carry it, the alert goes to pm over comms and stays in health', async () => {
+test('with no other bot to carry it and no triage role, the alert goes to every live role as a notice and stays in health', async () => {
   const { gw, channel, mesh } = make()
   channel.pollFail.push(new ChannelError('getUpdates: HTTP 401', true, undefined, 401))
   await gw.pollOnce('dev', 0)
   assert.equal(channel.sent.length, 0)
-  assert.equal(mesh.sent[0]!.to, 'pm')
+  assert.deepEqual(mesh.sent.map((s) => [s.to, s.notify]), [['node-a:ops-dev', true], ['node-b:globex-dev', true]])
   assert.deepEqual(gw.health().bots[0]!.alerts, ['auth'])
+})
+
+test('with a triage role, a bot alert no bot can carry goes to that role only', async () => {
+  const { gw, channel, mesh } = make({ config: config({ triageRole: 'orchestrator' }) })
+  channel.pollFail.push(new ChannelError('getUpdates: HTTP 401', true, undefined, 401))
+  await gw.pollOnce('dev', 0)
+  assert.deepEqual(mesh.sent.map((s) => s.to), ['orchestrator'])
 })

@@ -90,7 +90,7 @@ export class MindStore {
     let n = 0
     this.db.transaction(() => {
       for (const p of ps) n += put.run(p.memory, p.slug ?? null, p.summary, p.owner.node, p.owner.session ?? null, at).changes
-    })()
+    }).immediate()
     return n
   }
 
@@ -109,7 +109,7 @@ export class MindStore {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM held').run()
       for (const h of held) put.run(h.record, h.code, h.why, at, h.slug ?? null)
-    })()
+    }).immediate()
   }
 
   held(): { record: string; code: string; slug: string | null }[] {
@@ -124,7 +124,7 @@ export class MindStore {
 
   keep(hashes: string[]): void {
     const put = this.db.prepare('INSERT OR IGNORE INTO kept (hash) VALUES (?)')
-    this.db.transaction(() => hashes.forEach((h) => put.run(h)))()
+    this.db.transaction(() => hashes.forEach((h) => put.run(h))).immediate()
   }
 
   keptHashes(): Set<string> {

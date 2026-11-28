@@ -33,6 +33,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 
+import { guardRoot } from '../../../../core/paths.js'
+
 export type MeshRecord = {
   origin: string
   seq: number
@@ -145,13 +147,20 @@ export const isRecord = (r: unknown): r is MeshRecord => {
   )
 }
 
+/** SQLite could not take the lock in time: the write may be tried again later. */
+export const isBusy = (err: unknown): boolean => {
+  const code = (err as { code?: unknown })?.code
+  return typeof code === 'string' && (code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED'))
+}
+
 export class MeshLog {
   readonly db: Database.Database
   constructor(
     readonly dir: string,
     readonly origin: string,
   ) {
-    fs.mkdirSync(dir, { recursive: true })
+    // Every opener, not only meshDir(): a test that builds a path by hand still cannot reach a real mesh.
+    fs.mkdirSync(guardRoot(dir, 'the mesh log'), { recursive: true })
     this.db = new Database(path.join(dir, 'mesh.sqlite'))
     this.db.pragma('journal_mode = WAL')
     this.db.pragma('busy_timeout = 5000')
@@ -195,7 +204,11 @@ export class MeshLog {
       .immediate()
   }
 
-  /** Adopt records from elsewhere, idempotently. Returns how many were new. */
+  /**
+   * Adopt records from elsewhere, idempotently. Returns how many were new. Immediate, as every
+   * write transaction here: a deferred one that reads first gets BUSY at once when it tries to
+   * write while another connection holds the lock, and busy_timeout never applies.
+   */
   adopt(records: MeshRecord[]): number {
     let added = 0
     this.db.transaction(() => {
@@ -207,7 +220,7 @@ export class MeshLog {
         if (n && r.kind === 'purge') this.#applyPurge(r.payload)
         if (n && r.kind === 'forget') this.#applyForget(r.payload)
       }
-    })()
+    }).immediate()
     return added
   }
 

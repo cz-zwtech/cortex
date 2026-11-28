@@ -5,7 +5,7 @@ import { test } from 'node:test'
 
 import { kvGet } from '../server/db.js'
 import { explicitAddress, Rejected } from '../server/gateway.js'
-import { config, make, OPERATOR, update } from './harness.js'
+import { config, FakeMesh, make, OPERATOR, update } from './harness.js'
 
 test('a message from the wrong chat or the wrong person is dropped, counted, and still advances the offset', async () => {
   const { gw, db } = make()
@@ -222,4 +222,72 @@ test('two-way: an event route awaits nothing; a claim makes it awaited and tells
   await new Promise((r) => setImmediate(r))
   const told = mesh.sent.find((s) => s.to === 'globex-dev' && s.body.startsWith('You claimed'))!
   assert.equal(told.awaits?.key, `telegram:${id}`)
+  assert.equal(told.notify, true, 'a notice: another member of the role must not see it as unclaimed work')
+})
+
+test('a routed notice opens with the routing facts and the id, before any command, and names the operator', async () => {
+  const { gw, mesh } = make()
+  const id = (await gw.handleUpdate('dev', update('ops-dev how is the deploy?')))!
+  const notice = mesh.sent.find((s) => s.to === 'ops-dev')!
+  const [first, second, third] = notice.body.split('\n')
+  assert.equal(first, `Operator message for your role ops-dev (explicit address by the operator), inbound ${id}. It is yours: read it and answer on Telegram.`)
+  assert.equal(second, `Read it with: cortex-telegram replies --id ${id} (bot dev; the text is not included by design)`)
+  assert.equal(third, `The operator (alex) expects an answer on Telegram: cortex-telegram send --reply-to ${id} (text on stdin)`)
+  assert.doesNotMatch(notice.body, /Operator reply|claim/, 'owned: no reply wording and no claim request')
+  assert.equal(notice.notify, undefined, 'owned work: it is the role\'s to answer')
+})
+
+test('owned and unowned notices open differently, so a reader tells them apart from the first line', async () => {
+  const { gw, mesh } = make()
+  await gw.handleUpdate('dev', update('ops-dev status?'))
+  await gw.handleUpdate('dev', update('anyone there?'))
+  const [owned, unowned] = [mesh.sent[0]!.body.split('\n')[0]!, mesh.sent[1]!.body.split('\n')[0]!]
+  assert.match(owned, /^Operator message for your role ops-dev/)
+  assert.match(unowned, /^An operator message arrived that no role owns/)
+})
+
+test('a claim on a message already answered sends no "You claimed" notice', async () => {
+  const { gw, mesh } = make()
+  const id = (await gw.handleUpdate('dev', update('who has this?')))!
+  await gw.send({ sender: 'ops-dev', text: 'I do', replyTo: id })
+  const before = mesh.sent.length
+  assert.equal(gw.claim(id, 'ops-dev').won, true)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(mesh.sent.length, before)
+  assert.equal(gw.replies({ id })[0]!.awaiting, 0)
+})
+
+test('triage role: an unowned message goes to it as work; every other live role gets a plain notice', async () => {
+  const mesh = new FakeMesh(['ops-dev', 'globex-dev', 'orchestrator'], ['node-a:ops-dev', 'node-b:globex-dev', 'node-a:orchestrator'])
+  const { gw } = make({ config: config({ triageRole: 'orchestrator' }), mesh })
+  const id = (await gw.handleUpdate('dev', update('can someone look at this?')))!
+  const work = mesh.sent.filter((s) => !s.notify)
+  assert.deepEqual(work.map((s) => s.to), ['orchestrator'])
+  assert.match(work[0]!.body, /^An operator message arrived that no role owns \(bot dev\)\. Your role orchestrator is the triage role/)
+  assert.match(work[0]!.body, new RegExp(`cortex-telegram claim ${id}`))
+  const notices = mesh.sent.filter((s) => s.notify)
+  assert.deepEqual(notices.map((s) => s.to), ['node-a:ops-dev', 'node-b:globex-dev'], 'the triage role is not told twice')
+  assert.ok(notices.every((s) => s.body.includes(`inbound ${id}`) && s.body.includes('the triage role orchestrator')))
+  assert.equal(gw.replies({ id })[0]!.notified, 1)
+  assert.deepEqual(gw.claim(id, 'ops-dev'), { won: true, owner: 'ops-dev' }, 'who may claim does not change')
+})
+
+test('triage role unreachable: today\'s first-come claim request to every live role', async () => {
+  const mesh = new FakeMesh()
+  const send = mesh.send.bind(mesh)
+  mesh.send = async (to, body, opts) => (to === 'orchestrator' ? false : send(to, body, opts))
+  const { gw } = make({ config: config({ triageRole: 'orchestrator' }), mesh })
+  await gw.handleUpdate('dev', update('hello?'))
+  assert.deepEqual(mesh.sent.map((s) => [s.to, !!s.notify]), [['node-a:ops-dev', false], ['node-b:globex-dev', false]])
+})
+
+test('no triage role is the default: telegram needs no orchestrator', () => {
+  assert.equal(config().triageRole, undefined)
+  assert.throws(() => config({ triageRole: 'Not A Role' }), /triageRole/)
+})
+
+test('the triage notice to other roles opens as unowned, never like a routed message', async () => {
+  const { gw, mesh } = make({ config: config({ triageRole: 'orchestrator' }) })
+  await gw.handleUpdate('dev', update('anyone?'))
+  for (const s of mesh.sent) assert.match(s.body, /^An operator message arrived that no role owns/)
 })

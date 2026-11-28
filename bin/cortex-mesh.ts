@@ -7,6 +7,9 @@
  *   pause | resume          around an update (core's updater runs them): stop a running daemon and remember it;
  *                           start it again only if it was running and the node still connects
  *   status                  running, port, node id, peers and their links
+ *   health [--since 24h|ISO]
+ *                           soak evidence for this node, read-only: commit, daemon exits and restarts
+ *                           from the journal, lock errors in the journal and Cortex's logs, links
  *   serve                   run the daemon in the foreground (what start launches)
  *   listen on|off           whether other nodes may dial in here (the daemon opens its port); off by default
  *   peers add|remove <url>  e.g. peers add 192.0.2.10:3021; the daemon starts or stops to match
@@ -24,7 +27,8 @@ import path from 'node:path'
 import { discover } from '../core/discover.js'
 import { machineId } from '../core/machineId.js'
 import { dataRoot, meshDir, modulesDir, runScript, stateDir } from '../core/paths.js'
-import { EXIT_CONFLICT, EXIT_LOCKED, isRunning, meshPort, ownedByUnit, readStatus, start, startProblem, stop, UNIT, unitFor, unitText } from '../modules/comms/server/mesh/control.js'
+import { EXIT_CONFLICT, EXIT_LOCKED, isRunning, meshPort, ownedByUnit, readStatus, start, startProblem, stop, systemd, UNIT, unitFor, unitText } from '../modules/comms/server/mesh/control.js'
+import { cortexLogFiles, DEFAULT_SINCE, installInfo, linksOf, parseSince, readJournal, renderHealth, scanLog, type Health } from '../modules/comms/server/mesh/health.js'
 import { DaemonLocked, serve } from '../modules/comms/server/mesh/daemon.js'
 import { MeshLog, registerDeclaredKinds } from '../modules/comms/server/mesh/log.js'
 import { heldOutbound, rolelessHoldNote, type Accept } from '../modules/comms/server/mesh/router.js'
@@ -39,6 +43,7 @@ import { exitOnHelp } from '../core/help.js'
 
 exitOnHelp(`usage: cortex-mesh <command>
   start [--wait] | stop | pause | resume | status | serve
+  health [--since 24h|<ISO time>]   soak evidence for this node (read-only)
   listen on|off               whether other nodes may dial in here (off by default)
   peers [list] | peers add|remove <host:port>
   config [alias|port|host <value>]
@@ -233,6 +238,22 @@ switch (cmd) {
   case 'status':
     printStatus()
     break
+  case 'health': {
+    const argv = process.argv.slice(3)
+    const at = argv.indexOf('--since')
+    const raw = at >= 0 ? (argv[at + 1] ?? '') : DEFAULT_SINCE
+    const since = parseSince(raw) ?? die(`--since takes 30m, 24h, 7d or an ISO time (got "${raw}")`)
+    const health: Health = {
+      since,
+      install: installInfo(repo),
+      daemon: { running: isRunning(dir), connects: connects(dir) },
+      journal: systemd.state() === 'absent' ? { ok: false, why: `no ${UNIT} unit` } : readJournal(since),
+      logs: cortexLogFiles(dir, dataRoot()).map((f) => scanLog(f, since)),
+      links: linksOf(readStatus(dir)),
+    }
+    for (const line of renderHealth(health)) console.log(line)
+    break
+  }
   case 'peers':
     if (sub === 'add' && arg) {
       console.log(`peer added: ${addPeer(dir, arg)}`)
@@ -349,5 +370,5 @@ switch (cmd) {
     break
   }
   default:
-    die('usage: cortex-mesh start | stop | status | serve | peers add|remove <url> | forget <node|alias> | leave | config [alias|port|host <value>] | retire-kind <kind> [--origin a,b] [--apply] | id | unit | aliases install|remove')
+    die('usage: cortex-mesh start | stop | status | health [--since 24h|ISO] | serve | peers add|remove <url> | forget <node|alias> | leave | config [alias|port|host <value>] | retire-kind <kind> [--origin a,b] [--apply] | id | unit | aliases install|remove')
 }

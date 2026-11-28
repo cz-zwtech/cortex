@@ -7,7 +7,7 @@ import { after } from 'node:test'
 import { FakeChannel } from '../server/channel.js'
 import { parseConfig, type Config } from '../server/config.js'
 import { openDb } from '../server/db.js'
-import { Gateway, type MeshPort } from '../server/gateway.js'
+import { Gateway, type MeshPort, type SendOpts } from '../server/gateway.js'
 
 const dirs: string[] = []
 after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })))
@@ -26,15 +26,15 @@ export class FakeClock {
 }
 
 export class FakeMesh implements MeshPort {
-  sent: { to: string; body: string; files?: string[]; awaits?: { key: string; how: string } }[] = []
+  sent: ({ to: string; body: string } & SendOpts)[] = []
   up = true
   constructor(
     public known: string[] = ['ops-dev', 'globex-dev'],
     public live: string[] = ['node-a:ops-dev', 'node-b:globex-dev'],
   ) {}
-  async send(to: string, body: string, files?: string[], awaits?: { key: string; how: string }) {
+  async send(to: string, body: string, opts: SendOpts = {}) {
     if (!this.up) return false
-    this.sent.push({ to, body, ...(files ? { files } : {}), ...(awaits ? { awaits } : {}) })
+    this.sent.push({ to, body, ...opts })
     return true
   }
   roles() {

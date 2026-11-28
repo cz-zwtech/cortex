@@ -105,7 +105,7 @@ export class MemoryStore {
       this.#db
         .prepare('INSERT INTO subject_index (memory_id, content_hash, version) VALUES (?,?,?) ON CONFLICT(memory_id) DO UPDATE SET content_hash=excluded.content_hash, version=excluded.version')
         .run(m.id, m.contentHash, version)
-    })()
+    }).immediate()
   }
 
   /** Subject rows of memories that no longer exist. */
@@ -518,7 +518,7 @@ export class MemoryStore {
       )
       for (const e of edges) ins.run(e.src, e.dst, e.rel, e.label ?? '')
     })
-    tx()
+    tx.immediate()
   }
 
   declaredEdges(src: string): DeclaredEdge[] {
@@ -585,7 +585,7 @@ export class MemoryStore {
       )
       for (const e of edges) ins.run(e.src, e.dst, e.rel, e.score, at)
     })
-    tx()
+    tx.immediate()
   }
 
   /** Add one derived edge without touching the others (setDerivedEdges replaces them all). */
@@ -681,7 +681,7 @@ export class MemoryStore {
       this.#db.prepare('DELETE FROM staleness WHERE run = ?').run(run)
       this.#db.prepare('DELETE FROM relation_checks WHERE run = ?').run(run)
       this.#db.prepare("UPDATE consolidation_runs SET status = 'reverted' WHERE run = ?").run(run)
-    })()
+    }).immediate()
     return { edges, hubs, restored, memories }
   }
 
@@ -816,7 +816,7 @@ export class MemoryStore {
       const del = this.#db.prepare('DELETE FROM hubs WHERE id = ?')
       for (const id of candidates) del.run(id)
     })
-    tx()
+    tx.immediate()
 
     return { removed: candidates, kept: total - candidates.length }
   }
@@ -897,7 +897,7 @@ export class MemoryStore {
       this.#db.prepare('DELETE FROM retired_hashes').run()
       const put = this.#db.prepare('INSERT OR REPLACE INTO retired_hashes (hash, memory_id, retired_at, retired_by, superseded_by, why) VALUES (?,?,?,?,?,?)')
       for (const { hash, retirement: r } of entries) put.run(hash, r.memoryId, r.at, r.by, r.supersededBy ?? null, r.why ?? null)
-    })()
+    }).immediate()
   }
 
   retirementCovering(journalHash: string): Retirement | undefined {
@@ -962,7 +962,7 @@ export class MemoryStore {
     const mark = this.#db.prepare('UPDATE update_notes SET shown = 1 WHERE memory_id = ? AND at = ?')
     this.#db.transaction(() => {
       for (const n of notes) mark.run(n.memoryId, n.at)
-    })()
+    }).immediate()
   }
 
   // ── quarantine ─────────────────────────────────────────────────────────────

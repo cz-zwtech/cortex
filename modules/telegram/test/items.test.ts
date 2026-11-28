@@ -174,7 +174,7 @@ test('info is routed, never sent to the operator, listed in the digest, and mark
   assert.equal(channel.sent.length, 0)
   const d = gw.digest() as { id: string }[]
   assert.deepEqual(d.map((x) => x.id), [id])
-  assert.deepEqual(gw.markReviewed([id, 'it_nope'], 'pm'), { marked: [id], not_found_or_already_reviewed: ['it_nope'] })
+  assert.deepEqual(gw.markReviewed([id, 'it_nope'], 'orchestrator'), { marked: [id], not_found_or_already_reviewed: ['it_nope'] })
   assert.equal(gw.digest().length, 0)
   assert.throws(() => parseConfig({ http: { publishToken: { from: 'env', name: 'TG_PUBLISH' } }, bots: [{ id: 'dev', identity: { username: '@test_bot' }, token: { from: 'env', name: 'T' }, operators: [{ name: 'c', chat: { from: 'env', name: 'C' } }], fallbackTo: 'c', fallbackMinutes: { info: 240 } }] }), /info/)
 })

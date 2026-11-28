@@ -61,7 +61,7 @@ test('an event during the hold gets the hold note; the hold clears on a compact'
   await r.pm.send('pm1', 'crew1', 'are you there?')
 
   const out = (await prompt(r))!.additionalContext!
-  assert.match(out, /pm\/pm1: are you there\?/)
+  assert.match(out, /pm\/pm1 \(id \S+\): are you there\?/)
   assert.match(out, /compact pending \(ready sent to pm at \d\d:\d\dZ\): answer any new event with one line, start no new work\./)
 
   await start(r, {}, 'compact')

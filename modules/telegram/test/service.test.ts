@@ -103,3 +103,21 @@ test('stop waits for a poll in flight and writes nothing after it (no store writ
     process.off('unhandledRejection', onError)
   }
 })
+
+test('module start joins the configured member to the telegram role, without an install --service', async () => {
+  const { default: mod } = await import('../server/index.js')
+  const dataDir = tmp()
+  fs.writeFileSync(
+    path.join(dataDir, 'telegram.json'),
+    JSON.stringify({ member: 'telegram-2', http: { listen: [] }, bots: [{ id: 'dev', mode: 'dry-run', identity: { username: '@test_bot' }, token: { from: 'env', name: 'TG_UNSET_TOKEN' }, operators: [{ name: 'alex', chat: { from: 'env', name: 'TG_UNSET_CHAT' } }], fallbackTo: 'alex' }] }),
+  )
+  const joined: [string, string][] = []
+  const caps: Record<string, unknown> = { 'comms.ensureMember': async (role: string, member: string) => (joined.push([role, member]), member) }
+  const ctx = { name: 'telegram', dataDir, log: () => {}, events: { publish: async () => {} }, capabilities: { get: (k: string) => caps[k], provide: () => {} } }
+  await mod.start!(ctx as never)
+  try {
+    assert.deepEqual(joined, [['telegram', 'telegram-2']])
+  } finally {
+    await mod.stop?.(ctx as never)
+  }
+})

@@ -402,8 +402,14 @@ export class Router {
         this.#forward({ t: 'route', kind: 'refused', id: f.id, from: this.self, to: f.from, hops: 0, reason: verdict.reason })
         return
       }
-      const rec = this.log.append('comms', f.address!, f.body!)
-      this.db.prepare('INSERT INTO routed_in (origin, id, local_id, at) VALUES (?,?,?,?)').run(f.from, f.id, `${rec.origin}.${rec.seq}`, Date.now())
+      // One transaction: a busy error between the two writes would leave the message stored but
+      // unmarked, and the link's retry of this frame would store it a second time.
+      this.db
+        .transaction(() => {
+          const rec = this.log.append('comms', f.address!, f.body!)
+          this.db.prepare('INSERT INTO routed_in (origin, id, local_id, at) VALUES (?,?,?,?)').run(f.from, f.id, `${rec.origin}.${rec.seq}`, Date.now())
+        })
+        .immediate()
     }
     this.#forward({ t: 'route', kind: prior?.read_at ? 'read' : 'delivered', id: f.id, from: this.self, to: f.from, hops: 0 })
   }
@@ -507,6 +513,8 @@ export class Router {
   }
 
   #relay(f: RouteFrame, now: number): void {
+    // #seen is marked before forwarding. That is safe only while relaying writes nothing to the
+    // log: a write here that hit a busy error would make the link's retry look like a duplicate.
     const key = `${f.kind}:${f.from}:${f.id}:${f.entry ?? ''}:${f.n ?? ''}:${f.upto ?? ''}:${f.tx ?? ''}`
     for (const [k, t] of this.#seen) if (now - t > SEEN_MS) this.#seen.delete(k)
     if (this.#seen.has(key) || f.hops + 1 >= MAX_HOPS) return

@@ -64,14 +64,20 @@ const mod: CortexModule = {
       if (!member) return { bound: false }
       return { bound: true, member, roles: await comms.rolesOf(member) }
     })
-    // A service member (private mind's) joins its role here, marked kind=service; joining again changes nothing.
+    // A module's service member (telegram's, private mind's) joins its role here, marked kind=service, and is
+    // registered on this node, which is what tags its messages "[service: <role>]"; joining again changes nothing.
     ctx.capabilities.provide('comms.ensureMember', async (role: string, member: string) => {
       if (!(await comms.rolesOf(member))?.includes(role)) await comms.join(role, { as: member, create: true })
       await comms.set(member, { kind: 'service' })
+      local.registerService(member, role)
       return member
     })
-    // A service member (private mind's) leaves its role when its module is taken out.
-    ctx.capabilities.provide('comms.leaveRole', (role: string, member: string) => comms.leaveRole(role, member))
+    // A service member leaves its role when its module is taken out.
+    ctx.capabilities.provide('comms.leaveRole', async (role: string, member: string) => {
+      const r = await comms.leaveRole(role, member)
+      if (local.services()[member] === role) local.unregisterService(member)
+      return r
+    })
     ctx.capabilities.provide('comms.roles', () => comms.roles())
     // Every role on the mesh, with liveness (who --mesh); empty without the mesh.
     ctx.capabilities.provide('comms.meshRoles', (opts?: { live?: boolean }) => {

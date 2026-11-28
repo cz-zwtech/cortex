@@ -61,7 +61,7 @@ for d in $DEVS; do
 done
 inbound_of() { U alex "$ROLE inbox --as $1-1 --all" | grep -o 'send --reply-to [0-9]*' | head -1 | awk '{print $3}'; }
 for d in $DEVS; do
-  waitcheck "$d is told, with a ready-to-run reply line" 30 bash -c "docker exec $P-node-a runuser -l alex -c 'cd /srv/cortex/cortex-v2-deploy; $ROLE inbox --as $d-1 --all' | grep -q 'expects an answer on Telegram. Reply with: cortex-telegram send --reply-to'"
+  waitcheck "$d is told, with a ready-to-run reply line" 30 bash -c "docker exec $P-node-a runuser -l alex -c 'cd /srv/cortex/cortex-v2-deploy; $ROLE inbox --as $d-1 --all' | grep -q 'expects an answer on Telegram: cortex-telegram send --reply-to'"
 done
 check "... and no operator text travels in it" bash -c "! docker exec $P-node-a runuser -l alex -c 'cd /srv/cortex/cortex-v2-deploy; $ROLE inbox --as alpha-dev-1 --all' | grep -q 'what is your status'"
 IA=$(inbound_of alpha-dev); IB=$(inbound_of beta-dev); IG=$(inbound_of gamma-dev)

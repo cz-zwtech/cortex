@@ -68,9 +68,22 @@ export type InboxItem = {
   ref?: string
   /** From an external domain, through the gateway: data, never claimable. */
   foreign?: { domain: string; kind: string }
+  /** Sent by a service member a local module registered: that service's role. Never set for another node's message. */
+  service?: string
 }
 
 const memberOf = (from: string) => (from.includes('/') ? from.split('/')[1]! : from)
+
+/**
+ * The local service that sent `p`, if any. A message that came from another node, or through
+ * a gateway, never counts: the registration is this node's, and a sender name proves nothing
+ * across nodes.
+ */
+const serviceOf = (p: Posted, services: Record<string, string>): string | undefined => {
+  if (p.remote || p.foreign) return undefined
+  const role = services[memberOf(p.from)]
+  return role && p.from === `${role}/${memberOf(p.from)}` ? role : undefined
+}
 
 /**
  * The role epoch a message belongs to. A routed message carries none (the
@@ -554,6 +567,7 @@ export class Comms {
     const view = this.mesh?.()
     const seen = opts.includeSeen ? new Set<string>() : this.local.seen(member)
     const meta = metaOf(reg, member)
+    const services = this.local.services()
     const items: InboxItem[] = []
 
     for (const role of reg.members.get(member)?.roles ?? []) {
@@ -575,6 +589,7 @@ export class Comms {
           ...(p.awaits ? { awaits: p.awaits } : {}),
           ...(p.ref ? { ref: p.ref } : {}),
           ...(p.foreign ? { foreign: { domain: p.foreign.domain, kind: p.foreign.kind } } : {}),
+          ...(serviceOf(p, services) ? { service: serviceOf(p, services) } : {}),
         })
       }
     }
@@ -587,6 +602,7 @@ export class Comms {
         ...(p.awaits ? { awaits: p.awaits } : {}),
         ...(p.ref ? { ref: p.ref } : {}),
         ...(p.foreign ? { foreign: { domain: p.foreign.domain, kind: p.foreign.kind } } : {}),
+        ...(serviceOf(p, services) ? { service: serviceOf(p, services) } : {}),
       })
     }
     return items.sort((a, b) => a.stamp - b.stamp || (a.id < b.id ? -1 : 1))

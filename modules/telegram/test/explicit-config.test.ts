@@ -143,10 +143,10 @@ test('cortex-telegram-admin init writes telegram.json only when every reference 
       p.stdout.on('data', (d) => (out += d))
       p.on('close', (status) => resolve({ status, out: JSON.parse(out || '{}') }))
     })
-  const args = ['--bot', 'dev', '--username', '@my_cortex_bot', '--token', 'env:TG_TOKEN', '--operator', 'me', '--chat', 'env:TG_CHAT']
+  const args = ['--bot', 'dev', '--username', '@my_cortex_bot', '--token', 'env:TG_TOKEN', '--operator', 'alex', '--chat', 'env:TG_CHAT']
   try {
     assert.match(String((await run({}, '--bot', 'dev', '--token', 'env:TG_TOKEN')).out.error), /--username/)
-    assert.match(String((await run({}, ...args.slice(0, 4), '--token', 'TG_TOKEN', '--operator', 'me', '--chat', 'env:TG_CHAT')).out.error), /bao:<path>#<KEY> or env:<NAME>/)
+    assert.match(String((await run({}, ...args.slice(0, 4), '--token', 'TG_TOKEN', '--operator', 'alex', '--chat', 'env:TG_CHAT')).out.error), /bao:<path>#<KEY> or env:<NAME>/)
     const wrong = await run({ TG_TOKEN: 'wrong-token' }, ...args)
     assert.equal(wrong.status, 1)
     assert.deepEqual(wrong.out.identity, { telegram: '@old_test_bot', config: '@my_cortex_bot', match: false })
@@ -157,6 +157,12 @@ test('cortex-telegram-admin init writes telegram.json only when every reference 
     assert.equal(fs.statSync(file).mode & 0o777, 0o600)
     assert.ok(!fs.readFileSync(file, 'utf-8').includes('right-token'), 'the reference, never the token')
     assert.match(String((await run({ TG_TOKEN: 'right-token' }, ...args)).out.error), /exists; run check, or pass --force/)
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf-8')).triageRole, undefined, 'no triage role unless the human names one')
+    assert.match(String(right.out.triage), /^none: every live role is asked/)
+    assert.match(String((await run({ TG_TOKEN: 'right-token' }, ...args, '--force', '--triage', 'Bad Role')).out.error), /--triage: give a role name/)
+    const triaged = await run({ TG_TOKEN: 'right-token' }, ...args, '--force', '--triage', 'orchestrator')
+    assert.equal(triaged.status, 0, JSON.stringify(triaged.out))
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf-8')).triageRole, 'orchestrator')
   } finally {
     server.close()
   }

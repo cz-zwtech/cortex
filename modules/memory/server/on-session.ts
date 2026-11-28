@@ -37,6 +37,7 @@ import { logSweep } from './sweepLog.js'
 import { memoryRoots, consumeAllowed, memoryRootsAreDeclared, underTest } from '../../../core/paths.js'
 import { Journal } from './journal.js'
 import { MemoryStore } from './store.js'
+import { writeCountFile } from './countFile.js'
 import { drive, describeDrive, type DriveReport } from './drive.js'
 import { buildSessionContext } from './sessionContext.js'
 import { recordSurfacing } from './surfacing.js'
@@ -87,12 +88,7 @@ export const runIngest = (
     { store: new MemoryStore(ctx.db), journal },
   )
 
-  // For the status line, which must not open the database on every render.
-  try {
-    fs.writeFileSync(path.join(ctx.dataDir, 'count'), String(new MemoryStore(ctx.db).countRecallable()))
-  } catch {
-    /* a missing count shows as "?", never as a failed session */
-  }
+  writeCountFile(ctx.dataDir, new MemoryStore(ctx.db))
 
   // Logged whenever anything happened OR anything was skipped. A silent driver
   // and an absent one are the same from outside, which is the shape this whole

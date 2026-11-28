@@ -72,7 +72,7 @@ import {
 import { watchInstruction } from '../modules/comms/server/hooks.js'
 import { cliPath } from '../modules/comms/server/session.js'
 import { isVerbose, setVerbose } from '../modules/comms/server/verbose.js'
-import { messageLine } from '../modules/comms/server/session.js'
+import { clipBody, messageLine, messageTag } from '../modules/comms/server/session.js'
 import { presence, resolve } from '../modules/comms/server/directory.js'
 import { exitOnHelp } from '../core/help.js'
 import { readSettings, setSetting, settingsLine, holdNote } from '../modules/comms/server/sessionMode.js'
@@ -348,11 +348,10 @@ try {
       if (!items.length) console.log('(no new messages)')
       for (const i of items) {
         if (!verbose) {
-          const work = i.ownership?.state === 'unclaimed' ? ' [work: claim before acting]' : ''
-          console.log(`${i.from}${work} (id ${i.id}):\n  ${i.body.replace(/\n/g, '\n  ')}`)
+          console.log(`${i.from}${messageTag(i)} (id ${i.id}):\n  ${i.body.replace(/\n/g, '\n  ')}`)
           continue
         }
-        const tag = i.notify ? 'notify' : i.ownership ? (i.ownership.state === 'unclaimed' ? 'work, unclaimed' : `work, ${i.ownership.state} by ${i.ownership.owner}`) : 'direct'
+        const tag = i.service ? `service: ${i.service}` : i.notify ? 'notify' : i.ownership ? (i.ownership.state === 'unclaimed' ? 'work, unclaimed' : `work, ${i.ownership.state} by ${i.ownership.owner}`) : 'direct'
         console.log(`[${i.id}] ${fmtTime(i.stamp)} ${i.from} -> ${i.to} (${tag})\n  ${i.body.replace(/\n/g, '\n  ')}`)
       }
       comms.markSeen(name, items.map((i) => i.id))
@@ -507,7 +506,7 @@ try {
           for (const i of items) {
             console.log(
               verbose
-                ? `[comms] (id ${i.id}) ${i.from} -> ${i.to}${i.notify ? ' [notify]' : ''}: ${i.body.replace(/\s+/g, ' ').slice(0, 400)}`
+                ? `[comms] (id ${i.id}) ${i.from} -> ${i.to}${i.service ? ` [service: ${i.service}]` : i.notify ? ' [notify]' : ''}: ${clipBody(i.body)}`
                 : `[comms] ${messageLine(i).slice(2)}`,
             )
           }

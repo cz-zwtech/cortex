@@ -24,7 +24,7 @@ export interface CommandPort {
   reply(to: string, body: string, files?: string[]): Promise<boolean>
 }
 
-/** `node-b:pm/pm` or `pm/pm-1` -> `pm`. */
+/** `node-b:orchestrator/orchestrator` or `orchestrator/orchestrator-1` -> `orchestrator`. */
 export const roleOf = (from: string): string | undefined => {
   const local = from.includes(':') ? from.slice(from.indexOf(':') + 1) : from
   const role = local.split('/')[0]

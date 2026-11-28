@@ -26,7 +26,7 @@ let n = 0
 const cmd = (from: string, c: Record<string, unknown>): CommandMessage => ({ id: `m${++n}`, from, body: JSON.stringify({ nonce: `n${n}`, ...c }) })
 
 test('the sender role comes from the node label, local or remote', () => {
-  assert.equal(roleOf('node-b:pm/pm'), 'pm')
+  assert.equal(roleOf('node-b:orchestrator/orchestrator'), 'orchestrator')
   assert.equal(roleOf('globex-dev/globex-dev-1'), 'globex-dev')
   assert.equal(roleOf('node-a:globex-dev/globex-dev-1'), 'globex-dev')
   assert.equal(roleOf('BAD'), undefined)
@@ -67,9 +67,9 @@ test('an unknown verb, a bad request or an unknown role gets an error reply; cha
   const { gw } = make()
   const port = new FakePort()
   port.waiting.push(
-    cmd('node-b:pm/pm', { command: 'explode' }),
+    cmd('node-b:orchestrator/orchestrator', { command: 'explode' }),
     cmd('node-b:stranger/s', { command: 'claim', id: 1 }),
-    { id: 'chat', from: 'node-b:pm/pm', body: 'hello notify, how are you' },
+    { id: 'chat', from: 'node-b:orchestrator/orchestrator', body: 'hello notify, how are you' },
   )
   await handleCommands(gw, port, tmp(), () => {})
   assert.equal(port.replies.length, 2)

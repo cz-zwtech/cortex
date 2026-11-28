@@ -55,7 +55,7 @@ const Bot = z
 export const ConfigSchema = z
   .object({
     tickSeconds: z.number().positive().default(2),
-    /** The comms member this service sends as and reads commands for (cortex-install --service joins it). */
+    /** The comms member this service sends as and reads commands for; the module joins it to the telegram role at start. */
     member: z.string().regex(/^[a-z][a-z0-9-]*$/).default('telegram-1'),
     http: z
       .object({
@@ -65,6 +65,11 @@ export const ConfigSchema = z
       })
       .strict()
       .default({}),
+    /**
+     * The role that sorts out operator messages no role owns, chosen at install: an orchestrator
+     * role, or none. With none (absent), every live role is asked and the first claim wins.
+     */
+    triageRole: Slug.optional(),
     owners: z
       .object({
         known: z.array(Slug).default([]),

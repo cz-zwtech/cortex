@@ -52,6 +52,31 @@ Run these from the checkout:
 - **Its data stays.** A module's files stay under `~/.config/ckn/data/<module>` (comms keeps its log in `data/mesh`), and memory's tables stay in `~/.config/ckn/cortex.sqlite`. Memory is the only shipped module with tables there. To delete the data, back up first with `npx tsx bin/cortex-backup.ts now` (it saves your memory files, `cortex.sqlite` and `data/memory`, not other modules' data), then delete the directory.
 - **Dependencies.** An install is refused when a module it would install requires one that is neither installed nor being installed. A missing optional module only turns a feature off. `module remove` refuses to take out a module another one requires; if a link is deleted by hand instead, the dependent stays installed but blocked, shown in status as `requires "comms", which is not installed`, until the dependency is back.
 
+## Session modes
+
+By default a Cortex session is **interactive**: you work in it, and it keeps its context until you compact or clear it. Nothing about that changes unless you set a mode.
+
+Session modes are for long-running agent sessions that take work from other sessions over comms:
+
+- **Agent mode, with an orchestrator.** Set `mode agent` and name an orchestrator role (another session, often the one you talk to). When the agent reaches a natural point to compact, it checks that nothing would be lost and tells the orchestrator it is ready (`cortex-role ready-compact`). You then run `/compact` in the agent's terminal. Until you do, the agent answers new events in one line and starts nothing new; after 30 minutes it carries on.
+- **Context keep or fresh.** `keep` (the default) keeps the context between tasks. `fresh` lets the agent end its session at a completion boundary (`cortex-role recycle`); the launcher, `bin/cortex-session.sh`, starts a fresh one in its place.
+- **Thread records.** Each item a session has in flight is a thread record in memory (`cortex-memory thread ...`): its status, next step and who it waits on. A compact keeps them and a fresh session starts from them, so nothing in flight is lost.
+
+The readiness check passes only when every open thread's next step was written in this turn, nothing read on the bus is left unanswered, and the work is committed and pushed.
+
+```
+agent                                orchestrator              you
+-----                                ------------              ---
+finishes a step, writes its threads
+ready-compact  ------------------->  "agent is ready to
+                                      compact (tmux pane)" -->  attach to the pane
+(holds: one-line answers only)                                  type /compact
+compact lands; open threads reload;
+carries on
+```
+
+For the recipe, your agent reads [docs/agents/session-modes.md](docs/agents/session-modes.md).
+
 ## Requirements
 
 - Node.js 20.11 or later, and git. `npm ci` builds better-sqlite3, which ships prebuilt binaries for common platforms; elsewhere it needs Python 3, make and a C++ compiler.

@@ -15,7 +15,7 @@
  */
 import type WebSocket from 'ws'
 
-import { isRecord, sendableTo, type MeshLog, type MeshRecord } from './log.js'
+import { isBusy, isRecord, sendableTo, type MeshLog, type MeshRecord } from './log.js'
 import { isValidated, type Intent } from './nodes.js'
 import { isRouteFrame, type RouteFrame } from './router.js'
 
@@ -28,6 +28,11 @@ type Frame =
   | RouteFrame
 
 const BATCH = 500
+/** How long a frame the log was too busy to store waits before it is tried again. */
+export const BUSY_RETRY_MS = 250
+
+/** What taking each frame writes, for the busy log line. */
+const OPERATION: Record<string, string> = { hello: 'hello (node table)', have: 'have', records: 'records (MeshLog.adopt)', route: 'route (router.receive)' }
 
 const isHello = (f: Record<string, unknown>): boolean =>
   typeof f.node === 'string' && f.node.length > 0 &&
@@ -54,6 +59,8 @@ export class Link {
   #haveReceived = false
   #closed = false
   #held: string[] | undefined
+  /** Frames waiting behind one the log was too busy to take, in arrival order. */
+  #busy: string[] | undefined
 
   constructor(
     readonly ws: WebSocket,
@@ -160,7 +167,44 @@ export class Link {
     for (const text of held) this.#receive(text)
   }
 
+  /**
+   * A busy log never ends the process (a throw here escapes the socket's message handler). The
+   * frame and every later one wait, in order, and are taken again once the lock clears. Nothing
+   * was stored, and nothing later may be: the sender's cursor has passed these records, and a
+   * later one stored first would raise this side's maxSeq past the gap, so no `have` would ask
+   * for them again.
+   */
   #receive(text: string): void {
+    if (this.#closed) return
+    if (this.#busy) {
+      this.#busy.push(text)
+      return
+    }
+    try {
+      this.#take(text)
+    } catch (err) {
+      if (!isBusy(err)) throw err
+      const op = OPERATION[(JSON.parse(text) as { t?: string }).t ?? ''] ?? 'an unknown frame'
+      console.error(`cortex-mesh: log busy in ${op}; the frame from ${this.peer?.node ?? 'a peer'} waits ${BUSY_RETRY_MS} ms to be taken again: ${(err as Error).message}`)
+      this.#busy = [text]
+      setTimeout(() => this.#retryBusy(), BUSY_RETRY_MS).unref()
+    }
+  }
+
+  #retryBusy(): void {
+    const waiting = this.#busy ?? []
+    this.#busy = undefined
+    for (const [i, text] of waiting.entries()) {
+      this.#receive(text)
+      const again = this.#busy as string[] | undefined
+      if (again) {
+        again.push(...waiting.slice(i + 1))
+        return
+      }
+    }
+  }
+
+  #take(text: string): void {
     // Frames already buffered when the link closed are dropped: at shutdown the log behind them is closed too.
     if (this.#closed) return
     let f: Record<string, unknown>

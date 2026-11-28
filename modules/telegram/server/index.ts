@@ -12,10 +12,13 @@ import { configFile, loadConfig } from './config.js'
 import type { MeshPort } from './gateway.js'
 import { TelegramService } from './service.js'
 
+/** The role sessions send telegram commands to. */
+export const TELEGRAM_ROLE = 'telegram'
+
 let service: TelegramService | undefined
 let problem: string | undefined
 
-type Send = (from: string, to: string, body: string, opts?: { queueAnyway?: boolean; files?: string[]; silent?: boolean; awaits?: { key: string; how: string } }) => Promise<{ ok: boolean }>
+type Send = (from: string, to: string, body: string, opts?: { queueAnyway?: boolean; files?: string[]; silent?: boolean; notify?: boolean; awaits?: { key: string; how: string } }) => Promise<{ ok: boolean }>
 type MeshRoles = (opts?: { live?: boolean }) => { role: string; address: string }[]
 
 const ports = (ctx: ModuleCtx, member: string): { mesh?: MeshPort; commands?: CommandPort } => {
@@ -25,7 +28,7 @@ const ports = (ctx: ModuleCtx, member: string): { mesh?: MeshPort; commands?: Co
   const meshRoles = ctx.capabilities.get<MeshRoles>('comms.meshRoles')
   if (!send) return {}
   const mesh: MeshPort = {
-    send: async (to, body, files, awaits) => (await send(member, to, body, { queueAnyway: true, files, awaits })).ok,
+    send: async (to, body, opts = {}) => (await send(member, to, body, { queueAnyway: true, ...opts })).ok,
     roles: () => [...new Set((meshRoles?.() ?? []).map((r) => r.role))],
     liveRoles: () => (meshRoles?.({ live: true }) ?? []).map((r) => r.address),
   }
@@ -55,6 +58,10 @@ const mod: CortexModule = {
       problem = `not configured: no ${configFile(ctx.dataDir)}. The module has no built-in bot: run cortex-telegram-admin init (modules/telegram/README.md)`
       return
     }
+    // The role sessions reach the service at, made here so it exists without an install --service, and
+    // marked kind=service and registered as this node's service member.
+    const ensureMember = ctx.capabilities.get<(role: string, member: string) => Promise<string>>('comms.ensureMember')
+    void ensureMember?.(TELEGRAM_ROLE, config.member).catch((err: unknown) => ctx.log(`the ${TELEGRAM_ROLE} member ${config.member} could not join: ${(err as Error).message}`))
     service = new TelegramService({
       dataDir: ctx.dataDir,
       config,

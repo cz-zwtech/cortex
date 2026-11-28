@@ -19,6 +19,7 @@ import { collapseThenTake, type Candidate } from './collapse.js'
 import { reconcileRedactions } from './epoch.js'
 import { Journal, type VersionVector } from './journal.js'
 import { publishCaptured } from './captured.js'
+import { writeCountFile } from './countFile.js'
 import { ContextStore } from './context/store.js'
 import { contextStorePath } from './context/hooks.js'
 import { registerClassifier, type Classifier } from './classify.js'
@@ -159,6 +160,7 @@ const mod: CortexModule = {
         { store: store!, journal: journal!, onIngested: publishCaptured(ctx) },
       )
       if (r.ingested) refreshRules()
+      writeCountFile(ctx.dataDir, store!)
       return r
     })
 
@@ -210,7 +212,10 @@ const mod: CortexModule = {
     ctx.capabilities.provide('memory.journalStream', (since: VersionVector = {}) => [...journal!.stream(since)])
     ctx.capabilities.provide('memory.journalAdopt', (records: unknown[]) => {
       const r = adoptRecords(records, { store: store!, journal: journal! })
-      if (r.materialized.length || r.removed || r.retirements) refreshRules()
+      if (r.materialized.length || r.removed || r.retirements) {
+        refreshRules()
+        writeCountFile(ctx.dataDir, store!)
+      }
       return r
     })
     ctx.capabilities.provide('memory.classifier', (fn: Classifier) => registerClassifier(fn))

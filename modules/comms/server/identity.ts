@@ -16,6 +16,7 @@ import crypto from 'node:crypto'
  *   sessions.json         harness session id -> member name, a CACHE
  *   seen/<name>.json      message ids already delivered to that member
  *   replied/<name>.json   message ids that member has replied to
+ *   services.json         service members a module running here registered: member -> role
  *
  * The sessions cache exists because only two hook events carry the title. It is
  * rewritten at every SessionStart and UserPromptSubmit, never used as an address
@@ -124,6 +125,29 @@ export class LocalIdentity {
     if (all.has(id)) return
     all.add(id)
     this.writeJson(this.file('replied', `${name}.json`), [...all])
+  }
+
+  /**
+   * Service members registered by a module running on this node (comms.ensureMember), as
+   * member -> role. Only the module's own registration writes it, never a message or a
+   * member's meta, so a peer cannot label itself a service.
+   */
+  services(): Record<string, string> {
+    return this.readJson<Record<string, string>>(this.file('services.json'), {})
+  }
+
+  registerService(member: string, role: string): void {
+    const all = this.services()
+    if (all[member] === role) return
+    all[member] = role
+    this.writeJson(this.file('services.json'), all)
+  }
+
+  unregisterService(member: string): void {
+    const all = this.services()
+    if (!(member in all)) return
+    delete all[member]
+    this.writeJson(this.file('services.json'), all)
   }
 
   /** Answers a member owes elsewhere (Envelope.awaits), by key: reminded once, or answered. */

@@ -324,7 +324,7 @@ export class ContextStore {
       this.db
         .prepare('INSERT OR REPLACE INTO digests (span, keywords, facets, summary, made_at, made_by, run) VALUES (?,?,?,?,?,?,?)')
         .run(span.id, d.keywords.join(' '), d.facets.join(' '), d.summary, d.made_at, d.made_by, run)
-    })()
+    }).immediate()
   }
 
   digest(span: string): (Digest & { run: string | null }) | undefined {
@@ -407,7 +407,7 @@ export class ContextStore {
           updated++
         }
       }
-    })()
+    }).immediate()
     return { added, updated, rejected }
   }
 
@@ -462,7 +462,7 @@ export class ContextStore {
         const score = (prev ? heatNow(prev.score, prev.last_at, now) : 0) + add
         put.run(t, kind, score, grade === 'used' ? 1 : 0, grade === 'related' ? 1 : 0, now)
       }
-    })()
+    }).immediate()
   }
 
   heat(target: string, kind: 'block' | 'memory', now = Date.now()): number {
