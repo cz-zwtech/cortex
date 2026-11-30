@@ -1,5 +1,9 @@
 # Changelog
 
+## Fix: session start over the harness limit (30 Nov 2026)
+
+- **core.** Claude Code shows a hook's context over 10,000 characters only as a 2,000-character preview, and Cortex allowed a session start of up to 16,000 bytes. A busy start (open claims, restored state after a compact, memories, threads) reached the session mostly unread. The start now stays under the limit: comms and memory each fill a fixed share, keeping their short lines and open threads whole and cutting long text with a note saying where the rest is. `/cortex-status` shows the last session start's size against the limit and warns when one was over it or had a part dropped.
+
 ## Docs: threads and projects (30 Nov 2026)
 
 - **Docs.** `docs/agents/session-modes.md` explains how thread records relate to projects: `cortex-memory thread list --all`, the session-start line counting your threads in other projects, and that memory recall is not project-scoped (only thread records are).

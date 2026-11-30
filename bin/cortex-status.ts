@@ -22,6 +22,7 @@ import { traceEnabled, traceSummary } from '../core/trace.js'
 import { LIFECYCLE_EVENTS } from '../core/manifest.js'
 import { readPrefs } from '../core/update.js'
 import { exitOnHelp } from '../core/help.js'
+import { readStartSize, startSizeReport } from '../core/startSize.js'
 
 exitOnHelp(`usage: cortex-status
   core's version, installed modules and what is missing. Read-only, no arguments`)
@@ -88,6 +89,8 @@ if (s.health.length) {
 // that says something is wrong while the module is running — the state that has
 // no other way to become visible.
 const warnings = s.health.flatMap((h) => h.warnings.map((w) => `${h.module}: ${w}`))
+const startSize = startSizeReport(readStartSize(stateDir()))
+if (startSize.warning) warnings.push(startSize.warning)
 // A user install's commands, checked against what its modules ship. A service node has no hooks
 // and no commands by design, so it is not checked.
 if (hookedSettings(claudeConfigDir())) {
@@ -110,6 +113,11 @@ if (s.capabilities.length) {
 }
 if (s.events.topics.length) {
   lines.push(`Subscribed events: ${s.events.topics.join(', ')}`)
+}
+
+if (startSize.line) {
+  lines.push('')
+  lines.push(startSize.line)
 }
 
 // HOOKS SEEN — the answer to "are the hooks even running", which is the first

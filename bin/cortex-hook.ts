@@ -31,6 +31,7 @@ import { aggregateDecision } from '../core/aggregate.js'
 import { claudeConfigDir, dataRoot, dbPath, modulesDir, stateDir } from '../core/paths.js'
 import { CANARY_TOOL_MARKER, livenessEnabled, mintNonce, nonceLine } from '../core/liveness.js'
 import { trace } from '../core/trace.js'
+import { recordStartSize } from '../core/startSize.js'
 import { updateInProgress } from '../core/updateLock.js'
 import { exitOnHelp } from '../core/help.js'
 
@@ -241,6 +242,10 @@ const main = async () => {
   }
 
   const response = buildHookResponse(contributions, event, budgetBytes) ?? {}
+  if (event === 'SessionStart') {
+    const ctx = aggregateContext(contributions, budgetBytes)
+    recordStartSize(stateDir(), ctx.additionalContext, ctx.truncated.map((t) => t.module))
+  }
 
   // ── CANARY DENY ──────────────────────────────────────────────────────────
   //

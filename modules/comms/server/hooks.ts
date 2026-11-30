@@ -1,5 +1,5 @@
 import type { ModuleCtx } from '../../../core/ctx.js'
-import type { SubscriberResponse } from '../../../core/aggregate.js'
+import { SESSION_START_SHARE_BYTES, clipToBytes, type SubscriberResponse } from '../../../core/aggregate.js'
 import { addReminder, takeReminderNote } from '../../../core/pendingReminders.js'
 import { cliPath, deliveryText, metaFor, notMemberText, openComms, resolveMember, type HookPayload } from './session.js'
 import { completeHeld, heldRenames } from './renames.js'
@@ -83,9 +83,17 @@ export const handle = async (
     } else if (r.note) {
       lines.push(`Cortex comms: ${r.note}; this session is ${r.member}.`)
     }
-    if (items.length) lines.push(deliveryText(r.member, items, cliPath(), verbose))
+    // Message and claim text can run long; the other lines are short and always kept.
+    const bulky = new Set<string>()
+    if (items.length) {
+      const delivered = deliveryText(r.member, items, cliPath(), verbose)
+      lines.push(delivered)
+      bulky.add(delivered)
+    }
     if (event === 'SessionStart') {
-      lines.push(...(await sessionLines(ctx.dataDir, local, comms, r.member, p, env, threads, new Set(items.map((i) => i.id)))))
+      const session = await sessionLines(ctx.dataDir, local, comms, r.member, p, env, threads, new Set(items.map((i) => i.id)))
+      lines.push(...session.lines)
+      for (const c of session.carried) bulky.add(c)
     } else {
       const hold = holdNote(ctx.dataDir, r.member)
       if (hold) lines.push(hold)
@@ -109,7 +117,7 @@ export const handle = async (
     }
 
     const response: Record<string, string> = {}
-    if (lines.length) response.additionalContext = lines.join('\n\n')
+    if (lines.length) response.additionalContext = (event === 'SessionStart' ? fitShare(lines, bulky, SESSION_START_SHARE_BYTES.comms) : lines).join('\n\n')
     if (r.setTitle) response.sessionTitle = r.setTitle
     return Object.keys(response).length ? (response as SubscriberResponse) : undefined
   } catch (err) {
@@ -132,19 +140,35 @@ const sessionLines = async (
   env: NodeJS.ProcessEnv,
   threads: ThreadSource,
   delivered: Set<string>,
-): Promise<string[]> => {
+): Promise<{ lines: string[]; carried: string[] }> => {
   const inProcess = p.source === 'compact' || p.source === 'clear'
   if (inProcess) clearHold(dir, member)
   const { settings, errors } = inProcess ? { settings: readSettings(dir, member), errors: [] } : seedFromEnv(dir, member, env)
   const lines = errors.map((e) => `Cortex session: ignored ${e}.`)
-  if (isDefault(settings)) return lines
+  if (isDefault(settings)) return { lines, carried: [] }
   lines.push(`Cortex session: ${settingsLine(settings)}.${modeHint(settings)}`)
   if (!inProcess) {
     const hold = holdNote(dir, member)
     if (hold) lines.push(hold)
   }
-  lines.push(...(await carryover(comms, local, member, threads, delivered, cliPath())))
+  const carried = await carryover(comms, local, member, threads, delivered, cliPath())
+  return { lines: [...lines, ...carried], carried }
+}
+
+const FIT_NOTE = '(cut to fit the session start; cortex-role inbox --all for the full text)'
+
+/** `lines` within `share` bytes: the short lines whole, the bulky ones sharing what is left in order. */
+export const fitShare = (lines: string[], bulky: Set<string>, share: number): string[] => {
+  const bytes = (t: string) => Buffer.byteLength(t, 'utf-8') + 2
+  let room = share - lines.filter((l) => !bulky.has(l)).reduce((n, l) => n + bytes(l), 0)
   return lines
+    .map((l) => {
+      if (!bulky.has(l)) return l
+      const fitted = clipToBytes(l, Math.max(0, room - 2), FIT_NOTE)
+      room -= fitted ? bytes(fitted) : 0
+      return fitted
+    })
+    .filter(Boolean)
 }
 
 export const NEXT_STEP_HINT = "Write every open thread's next step as your last action, then run it; a thread carrying a claim names the claim id in next_step or links."

@@ -40,6 +40,7 @@ import { MemoryStore } from './store.js'
 import { writeCountFile } from './countFile.js'
 import { drive, describeDrive, type DriveReport } from './drive.js'
 import { buildSessionContext } from './sessionContext.js'
+import { SESSION_START_SHARE_BYTES, clipToBytes } from '../../../core/aggregate.js'
 import { recordSurfacing } from './surfacing.js'
 import { activeSubjects, loadPrivacy, renderActiveSubjects, scopeOfCwd } from './constraints.js'
 import { renderThreads } from './thread.js'
@@ -174,6 +175,28 @@ export const threadsBlock = async (ctx: ModuleCtx, p: SessionPayload, env: NodeJ
   }
 }
 
+const CUT_NOTE = '(cut to fit the session start; /cortex-memory recall <words> for more)'
+/** Room kept for the recall hint, which is written after the memories are chosen. */
+const HINT_BYTES = 400
+const RESTORED_MAX_BYTES = 2_500
+const ACTIVE_MAX_BYTES = 1_200
+const STANDING_MAX_BYTES = 1_500
+
+const size = (t: string) => (t ? Buffer.byteLength(t, 'utf-8') + 2 : 0)
+
+/** The fixed blocks clipped to memory's share, and what is left for standing and ranked memories. */
+export const startShares = (threads: string, restored: string, active: string, share: number = SESSION_START_SHARE_BYTES.memory) => {
+  let room = share - HINT_BYTES
+  const t = clipToBytes(threads, Math.max(0, room), '(more threads: cortex-memory thread list --all)')
+  room -= size(t)
+  const r = clipToBytes(restored, Math.max(0, Math.min(RESTORED_MAX_BYTES, room)), CUT_NOTE)
+  room -= size(r)
+  const a = clipToBytes(active, Math.max(0, Math.min(ACTIVE_MAX_BYTES, room)), CUT_NOTE)
+  room -= size(a)
+  const standingBytes = Math.max(0, Math.min(STANDING_MAX_BYTES, room))
+  return { threads: t, restored: r, active: a, standingBytes, memoriesBytes: Math.max(0, room - standingBytes - 4) }
+}
+
 export const onSessionStart = async (payload: unknown, ctx?: ModuleCtx) => {
   if (!ctx?.db) return undefined
   const sessionId = ((payload ?? {}) as SessionPayload).session_id
@@ -186,9 +209,15 @@ export const onSessionStart = async (payload: unknown, ctx?: ModuleCtx) => {
   if (!injectsInto()) return undefined
 
   try {
+    // Memory's share of the session start, filled in order: open threads, the state restored
+    // after a compact, then standing memories, constraints, and ranked memories in what is left.
+    const p = (payload ?? {}) as SessionPayload
+    const fit = startShares(await threadsBlock(ctx, p), restoreBlock(ctx, p), activeBlock(ctx, p))
     const built = buildSessionContext({
       store: new MemoryStore(ctx.db),
       asOf: Date.now(),
+      standingBudgetBytes: fit.standingBytes,
+      budgetBytes: fit.memoriesBytes,
     })
 
     // The empty-corpus case is reported to the OPERATOR and contributes nothing
@@ -216,10 +245,12 @@ export const onSessionStart = async (payload: unknown, ctx?: ModuleCtx) => {
 
     // Injection is a selection, so the session also needs to know it can ASK.
     const hint = recallHint(built.included.length, new MemoryStore(ctx.db).countRecallable())
-    const active = activeBlock(ctx, (payload ?? {}) as SessionPayload)
-    const restored = restoreBlock(ctx, (payload ?? {}) as SessionPayload)
-    const threads = await threadsBlock(ctx, (payload ?? {}) as SessionPayload)
-    return { additionalContext: [restored, built.text, active, threads, hint].filter(Boolean).join('\n\n') }
+    const text = [fit.restored, built.text, fit.active, fit.threads, hint].filter(Boolean).join('\n\n')
+    // The shares above should leave this a no-op. If it cuts, memories already recorded as shown
+    // may not have been seen: say so, so a soak shows whether the reserve holds.
+    const fitted = clipToBytes(text, SESSION_START_SHARE_BYTES.memory, CUT_NOTE)
+    if (fitted !== text) ctx.log(`session context: final clip cut ${Buffer.byteLength(text, 'utf-8') - SESSION_START_SHARE_BYTES.memory}B over memory's share; shown memories may be over-counted`)
+    return { additionalContext: fitted }
   } catch (err) {
     ctx.log(`session context failed (session unaffected): ${err instanceof Error ? err.message : err}`)
     return undefined

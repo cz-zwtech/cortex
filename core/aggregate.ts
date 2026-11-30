@@ -72,15 +72,41 @@ export type AggregatedDecision = {
 }
 
 /**
- * Default injection budget, bytes.
- *
- * A cap has to exist: subscribers contribute into a context window, and an
- * unbounded merge lets one verbose module crowd out every other and degrade the
- * session it was meant to help. The number is a starting point, not a derived
- * value — labelled as such rather than presented as measured, per the standing
- * rule about unvalidated constants.
+ * Claude Code caps a hook's additionalContext at 10,000 characters. Over it, the
+ * text is saved to a file and only a 2,000-character preview reaches the model,
+ * which is not asked to read the file (Claude Code hooks docs, checked 30 Nov 2026).
  */
-export const DEFAULT_CONTEXT_BUDGET_BYTES = 16_000
+export const HARNESS_CONTEXT_CAP_CHARS = 10_000
+
+/**
+ * Default injection budget, bytes: under the harness cap, with room for its wrapping.
+ * A byte count is never smaller than the character count, so a byte budget is safe.
+ * It was 16,000, above the cap: a busy session start reached the model as a preview.
+ */
+export const DEFAULT_CONTEXT_BUDGET_BYTES = 9_500
+
+/**
+ * Each module's share of a session start, so the parts fit together under the budget.
+ * The aggregator drops a whole contribution that does not fit, so a module trims its
+ * own text to its share instead.
+ */
+export const SESSION_START_SHARE_BYTES = { comms: 2_500, memory: 6_500 } as const
+
+/**
+ * `text` cut to at most `maxBytes`, ending at a line break where one is in reach,
+ * then `note` (counted in the limit). Unchanged when it already fits; only the note when
+ * no text fits; empty only when not even the note fits.
+ */
+export const clipToBytes = (text: string, maxBytes: number, note: string): string => {
+  if (Buffer.byteLength(text, 'utf-8') <= maxBytes) return text
+  const room = maxBytes - Buffer.byteLength(note, 'utf-8') - 1
+  // No room for any text: the note alone, so the reader still sees something was cut.
+  if (room <= 0) return Buffer.byteLength(note, 'utf-8') <= maxBytes ? note : ''
+  let cut = Buffer.from(text, 'utf-8').subarray(0, room).toString('utf-8').replace(/\uFFFD$/, '')
+  const nl = cut.lastIndexOf('\n')
+  if (nl > room / 2) cut = cut.slice(0, nl)
+  return `${cut.trimEnd()}\n${note}`
+}
 
 /**
  * Merge context contributions in subscriber order.
