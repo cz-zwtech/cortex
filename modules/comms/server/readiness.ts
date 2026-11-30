@@ -47,13 +47,16 @@ const STATUSES = new Set(['in-progress', 'waiting', 'blocked', 'parked', 'done-p
 
 const REPO = path.resolve(import.meta.dirname, '..', '..', '..')
 
-/** The member's thread records, from the memory module's CLI. */
-export const threadsFromCli = (timeoutMs = 10_000): ThreadSource => (member) =>
+/**
+ * The member's thread records in every project, from the memory module's CLI. `--all`, because a
+ * thread opened with --project is not in the cwd's project, and a compact loses its context too.
+ */
+export const threadsFromCli = (timeoutMs = 10_000, opts: { env?: NodeJS.ProcessEnv; cwd?: string } = {}): ThreadSource => (member) =>
   new Promise((resolve, reject) => {
     execFile(
       tsxBin(REPO),
-      [path.join(REPO, 'bin', 'cortex-memory.ts'), 'thread', 'list', '--owner', member, '--json'],
-      { timeout: timeoutMs, encoding: 'utf-8', maxBuffer: 8 * 1024 * 1024 },
+      [path.join(REPO, 'bin', 'cortex-memory.ts'), 'thread', 'list', '--owner', member, '--all', '--json'],
+      { timeout: timeoutMs, encoding: 'utf-8', maxBuffer: 8 * 1024 * 1024, ...opts },
       (err, stdout, stderr) => {
         if (err) return reject(new Error(`cortex-memory thread list failed: ${(stderr || err.message).trim().split('\n').pop()}`))
         try {

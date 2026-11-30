@@ -1,5 +1,9 @@
 # Changelog
 
+## Fix: ready-compact and threads in another project (30 Nov 2026)
+
+- **comms.** `ready-compact`, `recycle` and the session-start carryover now read your threads in every project. Before, they read only the project of the folder the session stood in, so a thread opened with `--project` was missed: ready-compact reported its claim as named by no open thread and refused to compact. Reported by an external user.
+
 ## Fix: duplicate Cortex hooks (30 Nov 2026)
 
 If your settings.json had each Cortex hook twice, the install this update runs removed the extra copies, and each hook event now runs Cortex once. Run `/cortex-status` to confirm: it warns when a duplicate is left. If you pulled this commit by hand, an update finds nothing to do and does not run the install: run `npx tsx bin/cortex-install.ts` from your checkout instead.

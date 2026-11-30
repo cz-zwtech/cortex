@@ -112,12 +112,14 @@ cortex-role ready-compact --no-background
 `--no-background` is your statement that no background subagent is running; the CLI cannot see them.
 
 The readiness check passes only when:
-- every open thread has a valid status and a `next_step` written in this turn (since your last prompt,
-  and at most 15 minutes ago); a waiting thread names its member, topic and since
+- every open thread you own, in every project (also those opened with `--project`), has a valid status
+  and a `next_step` written in this turn (since your last prompt, and at most 15 minutes ago); a waiting
+  thread names its member, topic and since
 - no message read in the last 24 hours is left unanswered (not replied to, not acked, or work neither
   claimed nor answered), and every claim you hold is named by an open thread
 - no uncommitted change to a tracked file and no unpushed commit, in the cwd's repo and in every repo
-  holding a deliverable of an open thread
+  holding a deliverable of an open thread (a relative deliverable path is read from the cwd, so give a
+  thread in another project absolute paths)
 
 Expected output on success:
 
