@@ -1,5 +1,9 @@
 # Changelog
 
+## Docs: threads and projects (30 Nov 2026)
+
+- **Docs.** `docs/agents/session-modes.md` explains how thread records relate to projects: `cortex-memory thread list --all`, the session-start line counting your threads in other projects, and that memory recall is not project-scoped (only thread records are).
+
 ## Fix: ready-compact and threads in another project (30 Nov 2026)
 
 - **comms.** `ready-compact`, `recycle` and the session-start carryover now read your threads in every project. Before, they read only the project of the folder the session stood in, so a thread opened with `--project` was missed: ready-compact reported its claim as named by no open thread and refused to compact. Reported by an external user.

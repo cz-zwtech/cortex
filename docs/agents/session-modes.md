@@ -96,6 +96,21 @@ Rules the CLI enforces:
 
 The member is the one this session is bound to, else `CKN_MEMBER`.
 
+**Threads and projects.** A thread record belongs to one project; memories do not.
+
+- `cortex-memory thread list` shows this project's open threads only. `cortex-memory thread list --all`
+  shows yours in every project, each with its project.
+- At session start, the open-threads block lists this project's threads in full and ends with a count
+  of the rest: `(2 more in other projects: cortex-memory thread list --all)`. Those threads are still
+  yours: read them with `--all` before you act on one. `note`, `propose-done` and `confirm` find a
+  thread by name in any project; pass `--project <scope>` only when the name exists in more than one
+  project (the refusal tells you).
+- `ready-compact`, `recycle` and the session-start carryover read your threads in every project.
+- Memory recall is not project-scoped: a memory from another project ranks lower, but it can still
+  be recalled. Only thread records are kept to their project (recall shows another project's threads
+  only with `cortex-memory recall <words> --all`), so one client's work in flight does not appear in
+  another client's session.
+
 ### 3a. Agent mode: hand off for a compact
 
 At a natural point (nothing mid-step, no background subagent running):
