@@ -17,6 +17,7 @@ import path from 'node:path'
 import { dataRoot, dbPath, modulesDir as resolveModulesDir, stateDir, claudeConfigDir } from '../core/paths.js'
 import { commandGaps, importGaps } from '../core/harness.js'
 import { hookedSettings } from '../core/serviceInstall.js'
+import { duplicateHooks, readSettings } from '../core/settings.js'
 import { traceEnabled, traceSummary } from '../core/trace.js'
 import { LIFECYCLE_EVENTS } from '../core/manifest.js'
 import { readPrefs } from '../core/update.js'
@@ -90,6 +91,8 @@ const warnings = s.health.flatMap((h) => h.warnings.map((w) => `${h.module}: ${w
 // A user install's commands, checked against what its modules ship. A service node has no hooks
 // and no commands by design, so it is not checked.
 if (hookedSettings(claudeConfigDir())) {
+  const dup = duplicateHooks(await readSettings(path.join(claudeConfigDir(), 'settings.json')))
+  if (dup) warnings.push(`${dup} duplicate Cortex hook(s) in settings.json, so each event runs more than once; run cortex-install from the checkout to remove them`)
   const gaps = await commandGaps({ claudeDir: claudeConfigDir(), repoRoot: path.resolve(import.meta.dirname, '..'), modulesDir })
   if (gaps.missing.length) warnings.push(`commands missing: ${gaps.missing.join(', ')}; run cortex-setup update to install them`)
   for (const f of await importGaps({ claudeDir: claudeConfigDir() })) warnings.push(`CLAUDE.md imports ${f}, which is missing or empty (the harness skips it silently); run cortex-setup commands`)

@@ -1,5 +1,11 @@
 # Changelog
 
+## Fix: duplicate Cortex hooks (30 Nov 2026)
+
+If your settings.json had each Cortex hook twice, the install this update runs removed the extra copies, and each hook event now runs Cortex once. Run `/cortex-status` to confirm: it warns when a duplicate is left. If you pulled this commit by hand, an update finds nothing to do and does not run the install: run `npx tsx bin/cortex-install.ts` from your checkout instead.
+
+- **core.** A hook that runs Cortex's dispatcher (`bin/cortex-hook.ts <event>`, from any checkout) now counts as Cortex's own, with or without the `cortex:managed` marker. Before, a tool that rewrote settings.json without the marker key (likely a settings change made through Claude Code; not proven) left an unmarked copy, and every later install added Cortex's hook beside it. Install, update and uninstall now keep exactly one per event and leave every other hook as it was. `cortex-install` reports how many duplicates it removed, and `/cortex-status` warns about any it finds.
+
 ## Unreleased: mesh lock fix
 
 - **comms.** The mesh daemon no longer exits when its log is busy. Every SQLite write transaction (mesh log, memory, private-mind) is now immediate, so it waits out another writer for busy_timeout instead of failing at once; a frame that still meets a busy log waits, in order, and is taken again once the lock clears. The gateway store gets the same 5 s busy_timeout as the others.

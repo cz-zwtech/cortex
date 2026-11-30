@@ -316,3 +316,11 @@ test('a user status line survives apply, install, update and the clobbered case,
   assert.equal(r.readSettings().statusLine.command, `bash ${own}`, 'uninstall restores their command')
   assert.equal(fs.existsSync(path.join(r.claudeDir, 'cortex-statusline-wrap.sh')), false)
 })
+
+test('update passes on what the install reported, such as removed duplicate hooks', () => {
+  const g = repos()
+  g.push('fix.txt', 'f')
+  const r = update(g.work, g.state, { backup: () => ({ file: 'b' }), installDeps: () => {}, postUpdate: () => ['Removed 7 duplicate Cortex hook(s)'] })
+  assert.equal(r.status, 'updated')
+  assert.deepEqual(r.status === 'updated' && r.notes, ['Removed 7 duplicate Cortex hook(s)'])
+})

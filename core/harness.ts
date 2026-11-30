@@ -28,6 +28,7 @@ import { LIFECYCLE_EVENTS } from './manifest.js'
 import {
   readSettings,
   writeSettings,
+  duplicateHooks,
   registerHooks,
   unregisterHooks,
   registerAllow,
@@ -103,6 +104,8 @@ export type InstallResult = {
   events: string[]
   commandsInstalled: string[]
   commandsRemoved: string[]
+  /** Cortex hooks registered more than once per event, removed by this install. */
+  duplicatesRemoved: number
 }
 
 /**
@@ -125,6 +128,7 @@ export const installHooks = async (p: HarnessPaths): Promise<InstallResult> => {
     events: [...LIFECYCLE_EVENTS],
     commandsInstalled: [],
     commandsRemoved: [],
+    duplicatesRemoved: duplicateHooks(current),
   }
 }
 

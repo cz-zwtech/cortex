@@ -31,7 +31,7 @@ import {
   type HarnessPaths,
 } from '../core/harness.js'
 import { LIFECYCLE_EVENTS } from '../core/manifest.js'
-import { CORTEX_MARKER } from '../core/settings.js'
+import { CORTEX_MARKER, duplicateHooks } from '../core/settings.js'
 
 const REPO = path.resolve(import.meta.dirname, '..')
 
@@ -527,4 +527,51 @@ test('the updater runs what installed modules declare around an update, core nam
   const { moduleSteps } = await import('../core/update.js')
   assert.deepEqual(moduleSteps(p.modulesDir, 'before').map((x) => `${x.module}: ${x.command}`), ['comms: core:bin/cortex-mesh.ts pause'])
   assert.deepEqual(moduleSteps(p.modulesDir, 'after').map((x) => `${x.module}: ${x.command}`), ['comms: core:bin/cortex-mesh.ts resume', 'memory: core:bin/cortex-memory.ts reindex --apply'])
+})
+
+test('an unmarked copy of our dispatcher is ours: install leaves one per event and reports the rest', async (t) => {
+  const p = await scratch()
+  t.after(p.cleanup)
+
+  // What a settings rewrite that drops the unknown _marker key leaves behind, then a later install.
+  await installHooks(p)
+  const stripped = JSON.parse(await fs.readFile(p.settings, 'utf-8'))
+  for (const event of LIFECYCLE_EVENTS) {
+    const unmarked = stripped.hooks[event].map((g: { hooks: object[] }) => ({ ...g, hooks: g.hooks.map(({ _marker, ...h }: { _marker?: string }) => h) }))
+    stripped.hooks[event] = [...unmarked, ...stripped.hooks[event]]
+  }
+  stripped.hooks.Stop.push({ matcher: '*', hooks: [{ type: 'command', command: "'/old place/node_modules/.bin/tsx' '/old place/bin/cortex-hook.ts' Stop" }] })
+  stripped.hooks.Stop.push({ matcher: '*', hooks: [{ type: 'command', command: 'echo user-hook' }] })
+  await fs.writeFile(p.settings, JSON.stringify(stripped))
+  assert.equal(duplicateHooks(stripped), LIFECYCLE_EVENTS.length + 1)
+
+  const r = await installHooks(p)
+  assert.equal(r.duplicatesRemoved, LIFECYCLE_EVENTS.length + 1)
+  const settings = JSON.parse(await fs.readFile(p.settings, 'utf-8'))
+  assert.equal(duplicateHooks(settings), 0)
+  for (const event of LIFECYCLE_EVENTS) {
+    const ours = settings.hooks[event].flatMap((g: { hooks: { command: string }[] }) => g.hooks).filter((h: { command: string }) => /cortex-hook\.ts/.test(h.command))
+    assert.equal(ours.length, 1, `${event} runs the dispatcher once`)
+    assert.equal(ours[0]._marker, CORTEX_MARKER)
+  }
+  assert.ok(settings.hooks.Stop.some((g: { hooks: { command: string }[] }) => g.hooks.some((h) => h.command === 'echo user-hook')), 'the user hook survives')
+  assert.equal((await installHooks(p)).duplicatesRemoved, 0)
+})
+
+test('uninstall removes an unmarked dispatcher hook; a user command that only mentions it stays', async (t) => {
+  const p = await scratch()
+  t.after(p.cleanup)
+
+  const userCmd = 'echo /x/bin/cortex-hook.ts Stop && date'
+  await fs.writeFile(
+    p.settings,
+    JSON.stringify({
+      hooks: {
+        Stop: [{ matcher: '*', hooks: [{ type: 'command', command: '/c/node_modules/.bin/tsx /c/bin/cortex-hook.ts Stop' }, { type: 'command', command: userCmd }] }],
+      },
+    }),
+  )
+  await uninstallHooks(p)
+  const settings = JSON.parse(await fs.readFile(p.settings, 'utf-8'))
+  assert.deepEqual(settings.hooks.Stop, [{ matcher: '*', hooks: [{ type: 'command', command: userCmd }] }])
 })

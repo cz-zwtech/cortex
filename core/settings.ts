@@ -12,8 +12,10 @@
  *     the old file intact rather than a truncated one.
  *  2. ALWAYS back up before the first modification of a run.
  *  3. MERGE, never replace. Everything we did not put there survives untouched.
- *     Our own entries are identified by an explicit marker, not by position or
- *     by guessing from the command string.
+ *     Our own entries carry an explicit marker. A hook that runs our dispatcher
+ *     is ours too, marked or not: a tool that rewrites settings.json can drop
+ *     the unknown marker key, and the unmarked copy then piled up beside ours
+ *     at every install (30 Nov 2026: every event registered twice on one node).
  *
  * Read failures return an empty object rather than throwing: a missing settings
  * file is a fresh install, not an error.
@@ -43,6 +45,23 @@ export type Settings = {
   hooks?: Record<string, HookMatcher[]>
   [key: string]: unknown
 }
+
+/** The dispatcher command, from any checkout: `<tsx> <repo>/bin/cortex-hook.ts <Event>`, either path shell-quoted. */
+const DISPATCHER = /^(?:'[^']*'|\S+) (?:'[^']*\/bin\/cortex-hook\.ts'|\S*\/bin\/cortex-hook\.ts) [A-Za-z]+$/
+
+export const isCortexHook = (h: HookEntry): boolean => h._marker === CORTEX_MARKER || DISPATCHER.test(h.command ?? '')
+
+const withoutOurs = (groups: HookMatcher[]): HookMatcher[] =>
+  groups
+    .map((group) => ({ ...group, hooks: group.hooks.filter((h) => !isCortexHook(h)) }))
+    .filter((group) => group.hooks.length > 0)
+
+/** Cortex hooks beyond one per event: what an install will remove. */
+export const duplicateHooks = (settings: Settings): number =>
+  Object.values(settings.hooks ?? {}).reduce((sum, groups) => {
+    const ours = groups.flatMap((g) => g.hooks).filter(isCortexHook).length
+    return sum + Math.max(0, ours - 1)
+  }, 0)
 
 export const readSettings = async (file: string): Promise<Settings> => {
   try {
@@ -100,15 +119,8 @@ export const registerHooks = (
   const next: Settings = { ...settings, hooks: { ...(settings.hooks ?? {}) } }
 
   for (const event of events) {
-    const existing = next.hooks![event] ?? []
-
     // Drop only OUR entries; anything the user added survives untouched.
-    const foreign = existing
-      .map((group) => ({
-        ...group,
-        hooks: group.hooks.filter((h) => h._marker !== CORTEX_MARKER),
-      }))
-      .filter((group) => group.hooks.length > 0)
+    const foreign = withoutOurs(next.hooks![event] ?? [])
 
     next.hooks![event] = [
       ...foreign,
@@ -130,9 +142,7 @@ export const unregisterHooks = (settings: Settings): Settings => {
   const next: Settings = { ...settings, hooks: { ...settings.hooks } }
 
   for (const [event, groups] of Object.entries(next.hooks!)) {
-    const foreign = groups
-      .map((group) => ({ ...group, hooks: group.hooks.filter((h) => h._marker !== CORTEX_MARKER) }))
-      .filter((group) => group.hooks.length > 0)
+    const foreign = withoutOurs(groups)
 
     if (foreign.length === 0) delete next.hooks![event]
     else next.hooks![event] = foreign

@@ -99,8 +99,8 @@ export type Steps = {
   backup: (repo: string) => { file: string }
   /** Install dependencies for the new lockfile into `dir` (default: npm ci there). */
   installDeps: (dir: string) => void
-  /** After the code is in place: cortex-install, then any data migration. */
-  postUpdate: (repo: string) => void
+  /** After the code is in place: cortex-install, then any data migration. Returns lines worth showing the user. */
+  postUpdate: (repo: string) => string[] | void
 }
 
 const defaultSteps: Steps = {
@@ -123,6 +123,7 @@ const defaultSteps: Steps = {
     const r = spawnSync(tsx, ['bin/cortex-install.ts', 'install', '--no-mesh-start'], { cwd: repo, encoding: 'utf-8', timeout: 300_000 })
     if (r.status !== 0) throw new Error(`cortex-install: ${(r.stderr || r.stdout).trim().slice(-400)}`)
     for (const step of moduleSteps(modulesDir(), 'after')) run(step)
+    return r.stdout.split('\n').filter((l) => /duplicate Cortex hook/.test(l)).map((l) => l.trim().replace(/^hooks:\s*removed/, 'Removed'))
   },
 }
 
@@ -151,7 +152,7 @@ export const changelogNews = (repo: string, from: string, to: string): News[] =>
 
 export type UpdateResult =
   | { status: 'up-to-date'; at: string }
-  | { status: 'updated'; from: string; to: string; commits: string[]; depsReinstalled: boolean; news: News[] }
+  | { status: 'updated'; from: string; to: string; commits: string[]; depsReinstalled: boolean; news: News[]; notes: string[] }
   | { status: 'refused'; reason: string }
 
 export const update = (repo: string, stateDir: string, steps: Steps = defaultSteps): UpdateResult => {
@@ -191,8 +192,8 @@ export const update = (repo: string, stateDir: string, steps: Steps = defaultSte
           fs.rmSync(stage, { recursive: true, force: true })
         }
       }
-      steps.postUpdate(repo)
-      return { status: 'updated', from: c.local.slice(0, 7), to: c.remote.slice(0, 7), commits, depsReinstalled: depsChanged, news: changelogNews(repo, c.local, c.remote) }
+      const notes = steps.postUpdate(repo) ?? []
+      return { status: 'updated', from: c.local.slice(0, 7), to: c.remote.slice(0, 7), commits, depsReinstalled: depsChanged, news: changelogNews(repo, c.local, c.remote), notes }
     } catch (err) {
       git(repo, 'reset', '--hard', '--quiet', c.local)
       throw new Error(`${err instanceof Error ? err.message : String(err)}; the checkout was reset to ${c.local.slice(0, 7)}`)

@@ -129,6 +129,7 @@ if (area === 'commands') {
         console.log(`Cortex updated ${r.from} -> ${r.to}${r.depsReinstalled ? ' (dependencies reinstalled)' : ''}:`)
         for (const c of r.commits) console.log(`  ${c}`)
         for (const n of r.news) console.log(`What is new (CHANGELOG.md): ${n.heading}${n.summary ? `\n  ${n.summary}` : ''}`)
+        for (const n of r.notes) console.log(n)
         console.log('New sessions use it fully; this one picks up hook changes from its next prompt.')
       }
       // Commands are re-synced even when up to date: an install that skipped one (a name V1 held)

@@ -344,6 +344,7 @@ console.log(
 )
 console.log(`  settings:   ${hooks.settingsFile}`)
 console.log(`  hooks:      ${hooks.events.length} event(s) — ${hooks.events.join(', ')}`)
+if (hooks.duplicatesRemoved) console.log(`  hooks:      removed ${hooks.duplicatesRemoved} duplicate Cortex hook(s)`)
 console.log(`  commands:   ${[status, ...(rename ? [rename] : []), ...cmds.installed].length} installed`)
 console.log(`  on PATH:    ${[...shims.written, ...shims.kept.map((n) => `${n} (not ours, left alone)`)].join(', ') || 'unchanged'}`)
 for (const c of [status, ...(rename ? [rename] : []), ...cmds.installed]) console.log(`    ${c}`)
