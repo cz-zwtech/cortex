@@ -18,7 +18,7 @@ import { dataRoot, dbPath, modulesDir as resolveModulesDir, stateDir, claudeConf
 import { commandGaps, importGaps } from '../core/harness.js'
 import { hookedSettings } from '../core/serviceInstall.js'
 import { duplicateHooks, readSettings } from '../core/settings.js'
-import { traceEnabled, traceSummary } from '../core/trace.js'
+import { traceEnabled, traceSummary, unfinishedRuns } from '../core/trace.js'
 import { LIFECYCLE_EVENTS } from '../core/manifest.js'
 import { readPrefs } from '../core/update.js'
 import { exitOnHelp } from '../core/help.js'
@@ -137,6 +137,11 @@ if (!traceEnabled()) {
   for (const e of seenEvents) lines.push(`  ${e} ×${seen[e]!.count}, last ${seen[e]!.last}`)
   const missing = LIFECYCLE_EVENTS.filter((e) => !seen[e])
   if (missing.length) lines.push(`  not yet seen: ${missing.join(', ')}`)
+  const killed = unfinishedRuns()
+  if (killed.length) {
+    const last = killed[killed.length - 1]!
+    lines.push(`  ⚠ ${killed.length} run(s) started and never finished (killed at the harness timeout), last ${last.event} at ${last.at}; their output was lost`)
+  }
 }
 
 await lifecycle.stopAll()

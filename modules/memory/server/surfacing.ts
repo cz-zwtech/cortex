@@ -12,7 +12,7 @@
  *      largest) contributed nothing to any ranking, ever.
  *   2. `decayPenalty` never found a `lastSurfacedAt`, so "coldness" measured
  *      from `authoredAt` — decay was really AGE wearing coldness's name, and no
- *      memory could ever be warmed by being used.
+ *      memory could ever be warmed by being shown.
  *   3. RUNG 0 OF THE RECONCILE LADDER WAS UNREACHABLE. Its second corroboration
  *      route — "the graph knows what it surfaced to this session", which exists
  *      precisely to cover resolve-then-heavily-edit, the case where an honest
@@ -23,6 +23,9 @@
  * rung works while the system that would have to reach it never could. A test
  * that manufactures a state production cannot produce is green and worthless —
  * the same family as verifying an emitter and calling the consumer proven.
+ *
+ * Today `surfaced_in` feeds decay's coldness and the repeat window. Usage has
+ * since moved to `used_in` (see "shown is not used" below).
  *
  * ─────────────────────────────────────────────────────────────────────────────
  * SURFACED MEANS SHOWN, NOT RETURNED
@@ -37,6 +40,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import type { MemoryStore } from './store.js'
+import type { Memory, UseEvent } from './types.js'
 
 /**
  * Record that these memories were shown to this session.
@@ -80,9 +84,59 @@ export const recordSurfacing = (
 //
 // Counting every injection as usage made a feedback loop: a memory shown once
 // ranked higher, so it was shown again (one off-topic memory could be injected
-// over and over into one session). Usage now counts `used_in`, written at Stop when
+// over and over into one session). Usage now counts `used_in` events, written at Stop when
 // the reply used what was shown; `surfaced_in` still records what was shown,
-// and suppresses a repeat while it is still in the session's context.
+// measures coldness for decay, and suppresses a repeat while it is still in the
+// session's context.
+
+export type EdgeHistory = {
+  /** Last time it was shown (`surfaced_in`): what decay's coldness counts from. */
+  lastShownAt?: number
+  /** Last time a session wrote it (`edited_in`): decay's recently-acted-on exemption. */
+  lastEditedAt?: number
+}
+
+/** What the observed edges say about a memory, read the same way by prompt recall and session start. */
+export const edgeHistory = (store: MemoryStore, id: string): EdgeHistory => {
+  const h: EdgeHistory = {}
+  const latest = (a: number | undefined, b: number) => (a === undefined ? b : Math.max(a, b))
+  for (const e of store.observedEdges(id)) {
+    if (e.rel === 'surfaced_in') h.lastShownAt = latest(h.lastShownAt, e.lastAt)
+    else if (e.rel === 'edited_in') h.lastEditedAt = latest(h.lastEditedAt, e.lastAt)
+  }
+  return h
+}
+
+/**
+ * A memory's showings and uses, oldest first, whether it is a rule (exempt from
+ * waste), when a Stop last graded each session they were in, and when grading
+ * began to be recorded.
+ */
+export type UseHistory = { events: UseEvent[]; isRule: boolean; gradedAt: ReadonlyMap<string, number>; gradedSince: number }
+
+/** Use histories for a whole candidate set: one query each for the events, the rules and the grading times. */
+export const useHistories = (store: MemoryStore, ids: string[]): Map<string, UseHistory> => {
+  const unique = [...new Set(ids)]
+  const rules = store.rulesAmong(unique)
+  const events = store.useEvents(unique)
+  const gradedAt = store.gradedAt([...new Set(events.map((e) => e.session))])
+  const gradedSince = store.gradedSessionsSince()
+  const out = new Map(unique.map((id): [string, UseHistory] => [id, { events: [], isRule: rules.has(id), gradedAt, gradedSince }]))
+  for (const e of events) out.get(e.memory)!.events.push(e)
+  return out
+}
+
+/** `useHistories` kept across calls: recall ranks a growing candidate set once per depth, and reads each memory once. */
+export const useHistoryCache = (store: MemoryStore) => {
+  const cache = new Map<string, UseHistory>()
+  return (memories: Memory[]): Map<string, UseHistory> => {
+    const missing = memories.map((m) => m.id).filter((id) => !cache.has(id))
+    for (const [id, h] of useHistories(store, missing)) cache.set(id, h)
+    return cache
+  }
+}
+
+export const usedAt = (events: UseEvent[]): number[] => events.filter((e) => e.rel === 'used_in').map((e) => e.at)
 
 /** A memory shown to a session this recently is still in its context: showing it again only spends the slot. */
 export const REPEAT_WINDOW_MS = 30 * 60 * 1000
@@ -92,28 +146,98 @@ export const shownRecently = (store: MemoryStore, id: string, sessionId: string 
 
 export type Shown = { at: number; memories: { id: string; name: string; text: string }[] }
 
-const shownFile = (dataDir: string, session: string) => path.join(dataDir, 'shown', `${session.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
+/**
+ * Which hook showed it. Each surface keeps its own file so the first prompt does
+ * not overwrite what session start showed before the first Stop can grade it.
+ */
+export type Surface = 'prompt' | 'start'
 
-/** What this turn showed, for Stop to grade. Overwritten each prompt: Stop grades the turn it ends. */
-export const rememberShown = (dataDir: string, session: string | undefined, s: Shown): void => {
+const SHOWN_DIR = 'shown'
+const START_SUFFIX = '.start.json'
+
+const shownFile = (dataDir: string, session: string, surface: Surface) =>
+  path.join(dataDir, SHOWN_DIR, `${session.replace(/[^A-Za-z0-9_-]/g, '_')}${surface === 'prompt' ? '.json' : START_SUFFIX}`)
+
+/** What this turn showed, for Stop to grade. Overwritten each time: Stop grades the turn it ends. */
+export const rememberShown = (dataDir: string, session: string | undefined, s: Shown, surface: Surface = 'prompt'): void => {
   if (!session || !s.memories.length) return
   try {
-    fs.mkdirSync(path.join(dataDir, 'shown'), { recursive: true })
-    fs.writeFileSync(shownFile(dataDir, session), JSON.stringify(s))
+    fs.mkdirSync(path.join(dataDir, SHOWN_DIR), { recursive: true })
+    fs.writeFileSync(shownFile(dataDir, session, surface), JSON.stringify(s))
   } catch {
     // Grading is a refinement: losing it never costs a turn.
   }
 }
 
-export const takeShown = (dataDir: string, session: string): Shown | undefined => {
-  const f = shownFile(dataDir, session)
+const readShown = (f: string): Shown | undefined => {
   try {
-    const s = JSON.parse(fs.readFileSync(f, 'utf-8')) as Shown
-    fs.rmSync(f, { force: true })
-    return s
+    return JSON.parse(fs.readFileSync(f, 'utf-8')) as Shown
   } catch {
     return undefined
   }
+}
+
+/**
+ * Everything shown since the last Stop, on every surface, each memory once.
+ * The prompt file is taken; the start file is only read, because the start
+ * block stays in context all session and a later reply may still use it.
+ */
+export const takeShown = (dataDir: string, session: string): Shown | undefined => {
+  const promptFile = shownFile(dataDir, session, 'prompt')
+  const taken = [readShown(shownFile(dataDir, session, 'start')), readShown(promptFile)].filter((s) => s !== undefined)
+  fs.rmSync(promptFile, { force: true })
+  if (!taken.length) return undefined
+  const memories = new Map(taken.flatMap((s) => s.memories).map((m) => [m.id, m]))
+  return { at: Math.max(...taken.map((s) => s.at)), memories: [...memories.values()] }
+}
+
+/** Drop the start memories a reply used, so each is credited once per session. */
+const settleStart = (dataDir: string, session: string, used: string[]): void => {
+  const f = shownFile(dataDir, session, 'start')
+  const start = readShown(f)
+  if (!start || !used.length) return
+  const left = start.memories.filter((m) => !used.includes(m.id))
+  try {
+    if (left.length) fs.writeFileSync(f, JSON.stringify({ ...start, memories: left }))
+    else fs.rmSync(f, { force: true })
+  } catch {
+    // Grading is a refinement: losing it never costs a turn.
+  }
+}
+
+/** Session end: the start block leaves context with the session. */
+export const forgetStartShown = (dataDir: string, session: string): void => {
+  try {
+    fs.rmSync(shownFile(dataDir, session, 'start'), { force: true })
+  } catch {
+    // A file left behind is removed by the next start's sweep.
+  }
+}
+
+/** Start files kept longer than this belong to sessions that never reached SessionEnd. */
+export const STALE_START_MS = 2 * 24 * 60 * 60 * 1000
+
+/** Remove start files not touched within STALE_START_MS; returns how many. */
+export const sweepStaleStartShown = (dataDir: string, now: number): number => {
+  let removed = 0
+  let names: string[]
+  try {
+    names = fs.readdirSync(path.join(dataDir, SHOWN_DIR)).filter((n) => n.endsWith(START_SUFFIX))
+  } catch {
+    return 0
+  }
+  for (const name of names) {
+    const f = path.join(dataDir, SHOWN_DIR, name)
+    try {
+      if (now - fs.statSync(f).mtimeMs > STALE_START_MS) {
+        fs.rmSync(f, { force: true })
+        removed++
+      }
+    } catch {
+      // Another hook removed it first.
+    }
+  }
+  return removed
 }
 
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
@@ -139,8 +263,15 @@ export const memoryUsed = (reply: string, m: { name: string; text: string }): bo
 /** Grade what the turn showed against the reply; returns the ids recorded as used. */
 export const gradeShown = (store: MemoryStore, dataDir: string, sessionId: string, reply: string, at: number): string[] => {
   const shown = takeShown(dataDir, sessionId)
-  if (!shown || !reply) return []
+  if (!reply) return []
+  try {
+    store.markGraded(sessionId, at)
+  } catch {
+    // Without it the showings stay pending: left out of waste, never counted unused.
+  }
+  if (!shown) return []
   const used = shown.memories.filter((m) => memoryUsed(reply, m)).map((m) => m.id)
+  settleStart(dataDir, sessionId, used)
   for (const id of used) {
     try {
       store.observe(id, sessionId, 'used_in', at)

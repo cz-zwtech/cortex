@@ -25,7 +25,7 @@ import { RENAMED, SessionNames, type Renamed, type RenamedResult } from '../core
 import { Storage } from '../core/storage.js'
 import { Lifecycle } from '../core/lifecycle.js'
 import { LIFECYCLE_EVENTS, type LifecycleEvent } from '../core/manifest.js'
-import { DEFAULT_HOOK_TIMEOUT_MS, resyncCommands } from '../core/harness.js'
+import { budgetBaseMs, configuredHookTimeoutMs, DEFAULT_HOOK_TIMEOUT_MS, resyncCommands } from '../core/harness.js'
 import { aggregateContext, aggregateTitle, buildHookResponse, canRefuse, canSetTitle, type Contribution } from '../core/aggregate.js'
 import { aggregateDecision } from '../core/aggregate.js'
 import { claudeConfigDir, dataRoot, dbPath, modulesDir, stateDir } from '../core/paths.js'
@@ -33,7 +33,9 @@ import { CANARY_TOOL_MARKER, livenessEnabled, mintNonce, nonceLine } from '../co
 import { trace } from '../core/trace.js'
 import { recordStartSize } from '../core/startSize.js'
 import { updateInProgress } from '../core/updateLock.js'
+import { acquireSlot } from '../core/hookSlots.js'
 import { exitOnHelp } from '../core/help.js'
+import { runner } from '../core/prebuilt.mjs'
 
 // Claude Code never passes --help; a person might. Answer before reading stdin or loading a module.
 exitOnHelp(`usage: cortex-hook <event>
@@ -46,10 +48,22 @@ exitOnHelp(`usage: cortex-hook <event>
  * that tells the user nothing.
  */
 const BUDGET_HEADROOM_MS = 1_500
-const TOTAL_BUDGET_MS = DEFAULT_HOOK_TIMEOUT_MS - BUDGET_HEADROOM_MS
-const PER_SUBSCRIBER_MS = Math.floor(TOTAL_BUDGET_MS / 2)
+
+/** What the budget is sized from: the design 5 s, unless settings.json was set by hand for this event. */
+const harnessTimeoutMs = (event: string): number => {
+  try {
+    const settings = JSON.parse(fs.readFileSync(path.join(claudeConfigDir(), 'settings.json'), 'utf-8')) as unknown
+    return budgetBaseMs(configuredHookTimeoutMs(settings, event))
+  } catch {
+    return DEFAULT_HOOK_TIMEOUT_MS
+  }
+}
 /** Claude Code cuts PreCompact stdout at 10,000 characters; bytes never undercount characters. */
 const PRECOMPACT_BUDGET_BYTES = 9_000
+
+/** How long a hook waits for a slot: within the harness's 10 s, leaving the 5 s design budget to the work. */
+const SLOT_WAIT_MS = 4_000
+const SKIPPABLE_WAIT_MS = 1_500
 
 const main = async () => {
   const event = process.argv[2]
@@ -72,6 +86,23 @@ const main = async () => {
     /* unparseable stdin is not worth failing an event over */
   }
 
+  // A cap on hooks at once (core/hookSlots.ts). Only PostToolUse, whose one handler is the memory-write
+  // sweep that the next sweep repeats, gives up when the cap holds. Every other event waits and then runs
+  // anyway: PreToolUse carries the deny rules, and the rest happen once per turn or session.
+  const skippable = event === 'PostToolUse'
+  const slot = await acquireSlot(stateDir(), { waitMs: skippable ? SKIPPABLE_WAIT_MS : SLOT_WAIT_MS })
+  if (!slot && skippable) {
+    trace({ event, at: new Date().toISOString(), subscribers: 0, durationMs: SKIPPABLE_WAIT_MS, modules: 0, skipped: 'hook cap: no slot free', ...(sessionIdOf(payload) ? { session: sessionIdOf(payload) } : {}) })
+    return
+  }
+  try {
+    await dispatch(event, payload, slot ? slot.waitedMs : SLOT_WAIT_MS)
+  } finally {
+    slot?.release()
+  }
+}
+
+const dispatch = async (event: string, payload: unknown, waitedMs: number) => {
   // STATE, not install. CKN_HOME is the checkout: deriving writable paths from
   // it puts the database inside a git repo on every machine, and on a WSL machine
   // puts the journal on drvfs — which cannot keep the durability promise the
@@ -98,6 +129,8 @@ const main = async () => {
   events.subscribe('SessionStart', 'core', (p) => (lifecycle.statuses.length ? offers(p, { dataDir: path.join(dataRoot(), 'setup') }) : undefined), 90)
 
   const started = Date.now()
+  trace({ event, at: new Date(started).toISOString(), phase: 'start', nonce, ...(sessionIdOf(payload) ? { session: sessionIdOf(payload) } : {}) })
+  const totalBudgetMs = Math.max(1_000, harnessTimeoutMs(event) - BUDGET_HEADROOM_MS - waitedMs)
   await lifecycle.run()
 
   // SESSION NAMING (core, 19 Oct). Before the event itself, so a module resolving its member from the
@@ -118,8 +151,8 @@ const main = async () => {
   const pendingTitle = sid && !subagent && canSetTitle(event) ? sessionNames.takePending(sid) : undefined
 
   const result = await events.publish(event as LifecycleEvent, payload, {
-    perSubscriberMs: PER_SUBSCRIBER_MS,
-    totalMs: TOTAL_BUDGET_MS - (Date.now() - started),
+    perSubscriberMs: Math.floor(totalBudgetMs / 2),
+    totalMs: totalBudgetMs - (Date.now() - started),
   })
 
   // DURABLE EVIDENCE THAT THIS EVENT REACHED US, written before anything can
@@ -134,6 +167,8 @@ const main = async () => {
     durationMs: Date.now() - started,
     modules: lifecycle.started.length,
     nonce,
+    ...(waitedMs ? { waitedMs } : {}),
+    ...(runner() ? { runner: runner() } : {}),
     // Harness-supplied and un-inventable: it names a transcript file Cortex
     // never writes, so it corroborates the entry from outside this process.
     ...(sessionIdOf(payload) ? { session: sessionIdOf(payload) } : {}),
@@ -294,7 +329,7 @@ const main = async () => {
       const foreignModules = !!process.env.CKN_MODULES_DIR && !real(process.env.CKN_MODULES_DIR).startsWith(real(repoRoot) + path.sep)
       const strayState = !!(process.env.CKN_STATE_DIR || process.env.CKN_MEMORY_DIRS) && !process.env.CLAUDE_CONFIG_DIR
       const overridden = foreignModules || strayState
-      if (!overridden && settings.includes(path.join(repoRoot, 'bin', 'cortex-hook.ts'))) {
+      if (!overridden && ['cortex-hook.ts', 'cortex-hook.mjs'].some((f) => settings.includes(path.join(repoRoot, 'bin', f)))) {
         await resyncCommands({ claudeDir, repoRoot, modulesDir: modulesDir() }, true)
       }
     } catch (err) {

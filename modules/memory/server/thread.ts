@@ -9,6 +9,10 @@
  * Every write goes through ingest, so the secret gate holds a thread update exactly as it holds a
  * memory file, and the journal keeps every version.
  *
+ * A record stays bounded: past KEEP_ENTRIES (or KEEP_BYTES) the older entries fold into one carried
+ * entry that derives the same fields and outlines what it folded. The folded entries stay in the
+ * journal's earlier versions of the record; `thread show --all` (threadHistory) reads them back.
+ *
  * Only the owner, writing for itself, moves a thread to done, and only from done-proposed. Nothing
  * here closes a thread by inference.
  *
@@ -20,10 +24,13 @@ import path from 'node:path'
 
 import { bodyOf } from './consume.js'
 import { ingest, type IngestDeps } from './ingest.js'
-import { hashContent } from './journal.js'
+import { hashContent, type Journal } from './journal.js'
 import type { MemoryStore } from './store.js'
+import { threadIndexPath } from './threadIndex.js'
 import type { Memory } from './types.js'
 import type { SecretFinding } from '../../../core/secrets.js'
+
+export { readThreadIndex, threadIndexPath } from './threadIndex.js'
 
 export const THREAD_STATUSES = ['in-progress', 'waiting', 'blocked', 'parked', 'done-proposed', 'done'] as const
 export type ThreadStatus = (typeof THREAD_STATUSES)[number]
@@ -33,11 +40,28 @@ type WorkingStatus = (typeof WORKING_STATUSES)[number]
 
 export type Writer = { member: string; viaSubagent?: boolean }
 
+/**
+ * What a carried entry stands in for: the entries folded into it, and the derived values that
+ * cannot be read back from its own fields (when the next step and the wait were set).
+ */
+type Carried = {
+  count: number
+  from: number
+  to: number
+  nextAt: number
+  waitingSince?: number
+  results: string[]
+  /** One line per folded entry, newest kept when over DIGEST_BYTES. */
+  digest: string[]
+  digestDropped: number
+}
+
 type Entry = {
   at: number
   by: string
   via?: 'subagent'
-  verb: 'open' | 'note' | 'propose-done' | 'confirm'
+  verb: 'open' | 'note' | 'propose-done' | 'confirm' | 'carried'
+  carried?: Carried
   project?: string
   status?: ThreadStatus
   next?: string
@@ -144,9 +168,13 @@ export const derive = (name: string, project: string, entries: Entry[]): Thread 
     }
     if (e.result !== undefined) t.results.push(e.result)
     for (const d of e.deliverables ?? []) if (!t.deliverables.includes(d)) t.deliverables.push(d)
+    if (e.carried) {
+      t.nextStepAt = e.carried.nextAt
+      t.results.push(...e.carried.results)
+    }
     if (e.waitingOn) {
       const same = t.waitingOn && t.waitingOn.member === e.waitingOn.member && t.waitingOn.topic === e.waitingOn.topic
-      if (!same) t.waitingOn = { ...e.waitingOn, since: e.at }
+      if (!same || e.carried) t.waitingOn = { member: e.waitingOn.member, topic: e.waitingOn.topic, since: e.carried?.waitingSince ?? e.at }
     }
     if (e.status) t.status = e.status
     if (t.status !== 'waiting') t.waitingOn = null
@@ -157,6 +185,87 @@ export const derive = (name: string, project: string, entries: Entry[]): Thread 
 
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim()
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16) + 'Z'
+
+/** How a thread record stays bounded: the opening entry, one carried entry, and the newest entries within both caps. */
+export const KEEP_ENTRIES = 30
+export const KEEP_BYTES = 32 * 1024
+const DIGEST_BYTES = 8 * 1024
+const DIGEST_NEXT_CHARS = 100
+
+const digestLine = (e: Entry) =>
+  [iso(e.at), e.verb, e.status ?? '', e.next !== undefined ? oneLine(e.next).slice(0, DIGEST_NEXT_CHARS) : ''].filter(Boolean).join(' ')
+
+/**
+ * Folds every entry between the opening one and the newest kept into one carried entry whose
+ * fields derive to the same thread. The folded entries stay in the journal's earlier versions of
+ * the record (threadHistory reads them back); the digest keeps their outline in the record itself.
+ */
+export const fold = (entries: Entry[]): Entry[] => {
+  const [first, ...rest] = entries
+  if (!first) return entries
+  let keep = 0
+  let bytes = 0
+  for (let i = rest.length - 1; i >= 0 && keep < KEEP_ENTRIES; i--) {
+    if (rest[i]!.verb === 'carried') break
+    bytes += JSON.stringify(rest[i]).length
+    if (keep && bytes > KEEP_BYTES) break
+    keep++
+  }
+  const folded = rest.slice(0, rest.length - keep)
+  if (!folded.length || (folded.length === 1 && folded[0]!.verb === 'carried')) return entries
+  const kept = rest.slice(rest.length - keep)
+  const prior = folded[0]!.carried
+  const own = prior ? folded.slice(1) : folded
+  const state = derive('', '', [first, ...folded])
+  const last = folded[folded.length - 1]!
+  const digest = [...(prior?.digest ?? []), ...own.map(digestLine)]
+  let dropped = prior?.digestDropped ?? 0
+  while (digest.length > 1 && Buffer.byteLength(digest.join('\n')) > DIGEST_BYTES) {
+    digest.shift()
+    dropped++
+  }
+  const carried: Entry = {
+    at: last.at,
+    by: last.by,
+    verb: 'carried',
+    status: state.status,
+    next: state.nextStep,
+    pin: state.pinned,
+    ...(state.deliverables.length ? { deliverables: state.deliverables } : {}),
+    ...(state.waitingOn ? { waitingOn: { member: state.waitingOn.member, topic: state.waitingOn.topic } } : {}),
+    carried: {
+      count: (prior?.count ?? 0) + own.length,
+      from: prior?.from ?? own[0]!.at,
+      to: last.at,
+      nextAt: state.nextStepAt,
+      ...(state.waitingOn ? { waitingSince: state.waitingOn.since } : {}),
+      results: state.results,
+      digest,
+      digestDropped: dropped,
+    },
+  }
+  return [first, carried, ...kept]
+}
+
+const entryLine = (e: Entry): string => {
+  const parts = [`${iso(e.at)} ${writerOf(e)} ${e.verb}`]
+  if (e.status) parts.push(`status ${e.status}`)
+  if (e.next !== undefined) parts.push(`next: ${oneLine(e.next)}`)
+  if (e.result !== undefined) parts.push(`result: ${oneLine(e.result)}`)
+  if (e.waitingOn) parts.push(`waiting on ${e.waitingOn.member} about ${oneLine(e.waitingOn.topic)}`)
+  if (e.deliverables?.length) parts.push(`deliverables: ${e.deliverables.join(', ')}`)
+  return `- ${parts.join('; ')}`
+}
+
+const carriedLines = (t: Thread, e: Entry): string[] => {
+  const c = e.carried!
+  return [
+    `- ${c.count} earlier entries, ${iso(c.from)} to ${iso(c.to)}, folded into this one to keep the record small. ` +
+      `Every one is kept in the journal: cortex-memory thread show ${t.name} --project ${t.project} --all prints them in full.`,
+    ...(c.digestDropped ? [`  (${c.digestDropped} oldest not outlined here)`] : []),
+    ...c.digest.map((l) => `  ${l}`),
+  ]
+}
 
 const render = (t: Thread): string => {
   const head = [
@@ -171,14 +280,9 @@ const render = (t: Thread): string => {
   ]
   if (t.waitingOn) head.push(`Waiting on ${t.waitingOn.member} about ${t.waitingOn.topic}, since ${iso(t.waitingOn.since)}.`)
   if (t.deliverables.length) head.push(`Deliverables: ${t.deliverables.join(', ')}`)
-  const log = t.entries.map((e) => {
-    const parts = [`${iso(e.at)} ${writerOf(e)} ${e.verb}`]
-    if (e.status) parts.push(`status ${e.status}`)
-    if (e.next !== undefined) parts.push(`next: ${oneLine(e.next)}`)
-    if (e.result !== undefined) parts.push(`result: ${oneLine(e.result)}`)
-    if (e.waitingOn) parts.push(`waiting on ${e.waitingOn.member} about ${oneLine(e.waitingOn.topic)}`)
-    if (e.deliverables?.length) parts.push(`deliverables: ${e.deliverables.join(', ')}`)
-    return `- ${parts.join('; ')}`
+  const log = t.entries.flatMap((e) => {
+    if (e.carried) return carriedLines(t, e)
+    return entryLine(e)
   })
   return [
     ...head,
@@ -195,6 +299,26 @@ const render = (t: Thread): string => {
 }
 
 const fromMemory = (m: Memory): Thread => derive(m.name, m.scope, entriesOf(m.content))
+
+/**
+ * Every entry ever written to a thread, oldest first, read back from all its versions in the
+ * journal (own segments and peers): what a carried entry folded is here in full.
+ */
+export const threadHistory = (journal: Pick<Journal, 'recordsContaining'>, project: string, name: string): Entry[] => {
+  const own = threadSource(project, name)
+  const byKey = new Map<string, Entry>()
+  // The source as it sits in a record's JSON line, a peer's prefixed copy included.
+  for (const r of journal.recordsContaining(`${JSON.stringify(own).slice(1)}`)) {
+    if (r.kind !== 'memory' || r.slug !== name || r.scope !== project) continue
+    if (r.source !== own && !r.source.endsWith(`:${own}`)) continue
+    for (const e of entriesOf(r.content)) {
+      if (e.verb === 'carried') continue
+      byKey.set(JSON.stringify([e.at, e.by, e.verb, e.next ?? '', e.status ?? '', e.result ?? '']), e)
+    }
+  }
+  return [...byKey.values()].sort((x, y) => x.at - y.at)
+}
+
 
 /** Every live thread record, one per project and name (the newest, where a peer's copy is also held). */
 export const allThreads = (store: MemoryStore): Thread[] => {
@@ -234,7 +358,6 @@ export const toJson = (t: Thread): ThreadJson => ({
 
 export type ThreadDeps = Pick<IngestDeps, 'store' | 'journal' | 'onIngested' | 'now'> & { machine: string; sessionId?: string; indexDir?: string }
 
-export const threadIndexPath = (dir: string, member: string) => path.join(dir, 'threads', `${member.replace(/[^\w.-]/g, '_')}.json`)
 
 const writeIndex = (dir: string, store: MemoryStore, member: string) => {
   const file = threadIndexPath(dir, member)
@@ -244,15 +367,6 @@ const writeIndex = (dir: string, store: MemoryStore, member: string) => {
   fs.renameSync(tmp, file)
 }
 
-/** The member's open threads from its index file; undefined when no write has made one. */
-export const readThreadIndex = (dir: string, member: string): ThreadJson[] | undefined => {
-  try {
-    return JSON.parse(fs.readFileSync(threadIndexPath(dir, member), 'utf-8')) as ThreadJson[]
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw err
-  }
-}
 
 /**
  * Find a thread by name. With no project given, a name held in one project is enough; one held
@@ -276,7 +390,7 @@ const write = (deps: ThreadDeps, t: Thread, entry: Omit<Entry, 'at'>): Thread =>
   const now = deps.now ?? Date.now
   // Never earlier than the last entry: ingest keeps a row over a version older than it.
   const at = Math.max(now(), t.updatedAt)
-  const next = derive(t.name, t.project, [...t.entries, { at, ...entry }])
+  const next = derive(t.name, t.project, fold([...t.entries, { at, ...entry }]))
   const content = render(next)
   const body = bodyOf(content)
   const r = ingest(
@@ -428,22 +542,46 @@ export const confirmThread = (deps: ThreadDeps, i: { name: string; project?: str
     return write(deps, t, { by: writer.member, verb: 'confirm', status: 'done' })
   })
 
+/** A thread as `thread show` prints it: the record, or with `all` every entry ever written. */
+export const showThread = (deps: Pick<ThreadDeps, 'store' | 'journal'>, i: { name: string; project?: string; here?: string; all?: boolean }, writer: Writer): string[] => {
+  const t = locate(deps.store, i.name, writer, i.project, i.here)
+  const head = `thread ${t.name} (${t.project}), owned by ${t.owner}: ${t.status}; next: ${t.nextStep || '(none)'}`
+  if (!i.all) return [head, ...t.entries.flatMap((e) => (e.carried ? carriedLines(t, e) : [entryLine(e)]))]
+  const every = threadHistory(deps.journal, t.project, t.name)
+  return [head, `every entry, oldest first (${every.length}):`, ...every.map(entryLine)]
+}
+
 export const THREADS_HEADING = '## Cortex: your open threads'
 
-/** One line per open thread, for SessionStart. The same records give the same bytes. */
-export const renderThreads = (store: MemoryStore, member: string, project: string | undefined): string => {
+/** The session days a thread may sit untouched and still be in the session-start block. */
+export const RECENT_SESSION_DAYS = 7
+
+/**
+ * One line per recent open thread, for SessionStart. The same records give the same bytes.
+ * `since` is the start of the window: older threads stay open and are counted in one line, so the
+ * model can offer them; pinned and done-proposed threads show at any age. No `since`: all show.
+ */
+export const renderThreads = (store: MemoryStore, member: string, project: string | undefined, since?: number): string => {
   const mine = listThreads(store, { owner: member, all: true })
+  if (!mine.length) return ''
   const here = mine.filter((t) => t.project === project)
   const elsewhere = mine.length - here.length
-  if (!mine.length) return ''
+  const recent = here.filter((t) => since === undefined || t.updatedAt >= since || t.pinned || t.status === 'done-proposed')
+  const older = here.length - recent.length
   const short = (s: string) => (s.length > 160 ? `${s.slice(0, 159)}…` : s)
-  const lines = here.map((t) => {
+  const lines = recent.map((t) => {
     const parts = [`- ${t.name} [${t.status}${t.pinned ? ', pinned' : ''}]`]
     if (t.waitingOn) parts.push(`on ${t.waitingOn.member} about "${short(oneLine(t.waitingOn.topic))}" since ${iso(t.waitingOn.since)}`)
     if (t.status === 'done-proposed') parts.push(`result: ${short(oneLine(t.results.at(-1) ?? ''))}; confirm: cortex-memory thread confirm ${t.name}`)
     else parts.push(`next: ${short(oneLine(t.nextStep)) || '(none)'}`)
     return parts.join(' ')
   })
+  if (older) {
+    lines.push(
+      `(${older} older open thread${older === 1 ? '' : 's'}, no activity in the last ${RECENT_SESSION_DAYS} session days: ` +
+        'cortex-memory thread list shows every open thread here; offer them when asked about open threads)',
+    )
+  }
   if (elsewhere) lines.push(`(${elsewhere} more in other projects: cortex-memory thread list --all)`)
   return `${THREADS_HEADING} (${member}${project ? `, project ${project}` : ''})\n${lines.join('\n')}`
 }

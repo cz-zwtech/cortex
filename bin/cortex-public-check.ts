@@ -90,7 +90,7 @@ for (const f of files) {
     byFile.push(`${String(hits.length).padStart(5)}  ${f}`)
     if (list) hits.forEach((h) => console.log(`  ${h}`))
   }
-  for (const s of scanForSecrets(text, { explain: true })) {
+  for (const s of scanForSecrets(text, { explain: true, strict: true, path: f })) {
     const line = `${f}: ${s.kind}${s.shape ? ` (${s.shape})` : ''}`
     if (isTest(f)) testSecrets.push(line)
     else {

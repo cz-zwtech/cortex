@@ -133,3 +133,31 @@ test('an entry carrying a harness session id is corroborable; one without says s
     assert.equal(got[1]!.session, undefined, 'invoked by something that is not the harness')
   })
 })
+
+test('a run the harness kills leaves a start line with no end; status counts it, the summary does not', async () => {
+  await withStateDir(async () => {
+    const { unfinishedRuns } = await import('../core/trace.js')
+    const old = '2026-12-08T10:00:00.000Z'
+    trace({ event: 'UserPromptSubmit', at: old, phase: 'start', nonce: 'n-done' })
+    trace(entry('UserPromptSubmit', { at: old, nonce: 'n-done' }))
+    trace({ event: 'UserPromptSubmit', at: old, phase: 'start', nonce: 'n-killed' })
+    trace({ event: 'Stop', at: new Date().toISOString(), phase: 'start', nonce: 'n-running' })
+    const now = Date.parse('2026-12-08T10:05:00.000Z')
+    assert.deepEqual(unfinishedRuns(60_000, now).map((e) => e.nonce), ['n-killed'], 'a run still inside its first minute is not counted')
+    assert.equal(traceSummary().UserPromptSubmit!.count, 1, 'start lines are not counted as events seen')
+  })
+})
+
+test('the dispatcher budget follows the timeout settings.json gives it', async () => {
+  const { configuredHookTimeoutMs } = await import('../core/harness.js')
+  const settings = { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'other.sh', timeout: 3 }, { type: 'command', command: '/x/tsx /x/bin/cortex-hook.ts UserPromptSubmit', timeout: 10 }] }] } }
+  assert.equal(configuredHookTimeoutMs(settings, 'UserPromptSubmit'), 10_000)
+  assert.equal(configuredHookTimeoutMs(settings, 'Stop'), undefined, 'no entry: the default applies')
+  assert.equal(configuredHookTimeoutMs({ hooks: { Stop: 'nonsense' } }, 'Stop'), undefined)
+  assert.equal(configuredHookTimeoutMs(undefined, 'Stop'), undefined)
+  const { budgetBaseMs, DEFAULT_HOOK_TIMEOUT_MS, SETTINGS_HOOK_TIMEOUT_S } = await import('../core/harness.js')
+  assert.equal(budgetBaseMs(undefined), DEFAULT_HOOK_TIMEOUT_MS)
+  assert.equal(budgetBaseMs(SETTINGS_HOOK_TIMEOUT_S * 1000), DEFAULT_HOOK_TIMEOUT_MS, "the installer's own value keeps the design budget")
+  assert.equal(budgetBaseMs(20_000), 20_000, 'a hand-raised timeout is followed')
+  assert.equal(budgetBaseMs(3_000), 3_000, 'and so is one below the design budget')
+})

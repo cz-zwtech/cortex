@@ -4,7 +4,7 @@
  * waiting thread waits on that are not yet answered, shown beside that thread. Replies seldom come
  * threaded to the awaited message, so a reply is paired by who sent it and when.
  *
- * Ordered by stamp and thread name, so an unchanged state gives byte-identical text.
+ * Claims newest first, threads by name, so an unchanged state gives byte-identical text.
  */
 import type { Comms, InboxItem } from './comms.js'
 import type { LocalIdentity } from './identity.js'
@@ -12,20 +12,30 @@ import { fromAwaited, toMs, type Thread, type ThreadSource } from './readiness.j
 
 const CLAIM_CHARS = 1_000
 const REPLY_CHARS = 400
-const MAX_CLAIMS = 10
+/** The newest open claims listed with their text; the rest are counted. */
+export const MAX_CLAIMS = 10
+/** A claim held this long is likely finished work never marked done: counted, not listed. */
+export const STALE_CLAIM_MS = 7 * 24 * 60 * 60_000
 
 const clip = (s: string, n: number) => {
   const flat = s.replace(/\s+/g, ' ').trim()
   return flat.length > n ? `${flat.slice(0, n)}…` : flat
 }
 
-export const claimsText = (claims: InboxItem[], cli: string): string | undefined => {
+export const claimsText = (claims: InboxItem[], cli: string, now = Date.now()): string | undefined => {
   if (!claims.length) return undefined
-  const shown = claims.slice(0, MAX_CLAIMS)
+  const stale = claims.filter((c) => now - c.stamp > STALE_CLAIM_MS)
+  const recent = claims.filter((c) => now - c.stamp <= STALE_CLAIM_MS).sort((a, b) => b.stamp - a.stamp || (a.id < b.id ? -1 : 1))
+  const shown = recent.slice(0, MAX_CLAIMS)
+  const why = [
+    ...(recent.length > shown.length ? [`${recent.length - shown.length} beyond the newest ${MAX_CLAIMS}`] : []),
+    ...(stale.length ? [`${stale.length} older than ${STALE_CLAIM_MS / 86_400_000} days`] : []),
+  ]
   return [
-    `Cortex comms: your open claims (${claims.length}):`,
+    `Cortex comms: your open claims (${claims.length}${shown.length < claims.length ? `, newest ${shown.length} shown` : ''}):`,
     ...shown.map((c) => `- ${c.id} from ${c.from} (${c.ownership?.state ?? 'claimed'}): ${clip(c.body, CLAIM_CHARS)}`),
-    ...(claims.length > shown.length ? [`(${claims.length - shown.length} more: ${cli} show <role>)`] : []),
+    ...(why.length ? [`(${claims.length - shown.length} not listed: ${why.join(', ')}; ${cli} show <role> lists them)`] : []),
+    `Mark each finished claim done with ${cli} done <id>, so it stops loading here.`,
   ].join('\n')
 }
 

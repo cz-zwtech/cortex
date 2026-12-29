@@ -35,7 +35,7 @@ Z 'useradd -m -s /bin/bash alex
    mkdir -p /opt/cortex && cd /src && git -c safe.directory=* ls-files -co --exclude-standard | tar -cf - -T - | tar -xf - -C /opt/cortex
    cp -a /src/node_modules /opt/cortex/ && chown -R alex /opt/cortex'
 U "$T bin/cortex-install.ts --single-user --no-mesh-start >/tmp/install.out 2>&1"
-check "install wires the capture hooks (Stop, SessionStart, SessionEnd through the dispatcher)" U "grep -q cortex-hook.ts ~/.claude/settings.json && grep -q on-capture-stop modules/memory/module.json"
+check "install wires the capture hooks (Stop, SessionStart, SessionEnd through the dispatcher)" U "grep -qE 'cortex-hook\.(ts|mjs)' ~/.claude/settings.json && grep -q on-capture-stop modules/memory/module.json"
 U "node -e \"const f=require('os').homedir()+'/.claude/settings.json';const s=JSON.parse(require('fs').readFileSync(f));s.cleanupPeriodDays=30;require('fs').writeFileSync(f,JSON.stringify(s))\""
 
 line() { printf '%s\n' "$1"; }

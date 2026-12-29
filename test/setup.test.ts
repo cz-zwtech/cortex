@@ -7,7 +7,7 @@ import { after, test } from 'node:test'
 
 import { apply, decline, detect } from '../core/statuslineSetup.js'
 import { statuslineLine, updateLine } from '../core/offers.js'
-import { check, newEntries, update, writePrefs } from '../core/update.js'
+import { check, installDepsAside, newEntries, update, writePrefs } from '../core/update.js'
 import { lockPath } from '../core/updateLock.js'
 import { isolatedEnv } from './isolatedEnv.js'
 
@@ -188,6 +188,23 @@ test('a changed lockfile installs dependencies aside and swaps them in', () => {
   assert.deepEqual(fs.readdirSync(g.work).filter((f) => f.startsWith('.deps-staging') || f.includes('.old-')), [])
 })
 
+test('a changed lockfile installs with npm ci, our own preinstall script included', () => {
+  const g = repos()
+  const pkg = { name: 'stage', version: '2.1.0', scripts: { preinstall: 'node scripts/v1-check.mjs' } }
+  const lock = { name: 'stage', version: '2.1.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'stage', version: '2.1.0' } } }
+  fs.mkdirSync(path.join(g.origin, 'scripts'))
+  fs.copyFileSync(path.join(import.meta.dirname, '..', 'scripts', 'v1-check.mjs'), path.join(g.origin, 'scripts', 'v1-check.mjs'))
+  fs.writeFileSync(path.join(g.origin, 'package.json'), JSON.stringify(pkg))
+  g.push('package-lock.json', JSON.stringify(lock))
+  // with no dependencies npm makes no node_modules; the real lockfile always has some
+  const installDeps = (dir: string) => {
+    installDepsAside(dir)
+    fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true })
+  }
+  const r = update(g.work, g.state, { backup: () => ({ file: 'b' }), installDeps, postUpdate: () => {} })
+  assert.ok(r.status === 'updated' && r.depsReinstalled)
+})
+
 test('a dirty checkout is refused, and a failed step resets to where it was', () => {
   const g = repos()
   g.push('feature.txt', 'new')
@@ -284,7 +301,7 @@ test('cortex-setup update, for real: pulls from a remote, installs, migrates', (
   assert.match(r.stdout, /Cortex updated \w+ -> \w+/)
   assert.ok(fs.existsSync(path.join(work, 'update-marker.txt')), 'the new commit is checked out')
   const settings = JSON.parse(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR!, 'settings.json'), 'utf-8'))
-  assert.ok(JSON.stringify(settings.hooks).includes('cortex-hook.ts'), 'install ran for real')
+  assert.match(JSON.stringify(settings.hooks), /cortex-hook\.(ts|mjs)/, 'install ran for real')
   assert.ok(fs.readdirSync(path.join(env.CKN_STATE_DIR!, 'backups')).some((f) => f.endsWith('-update.tgz')), 'backed up first')
 })
 

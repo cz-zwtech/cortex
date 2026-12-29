@@ -156,7 +156,12 @@ export type Health = {
   journal: Journal
   logs: LogScan[]
   links: Links
+  /** Storage errors the running daemon lived through (status file), by code. */
+  store?: Record<string, { count: number; lastAt: number }>
 }
+
+const storeList = (h: Health) =>
+  Object.entries(h.store ?? {}).map(([code, e]) => `${code} x${e.count} (last ${new Date(e.lastAt).toISOString().slice(0, 16)}Z)`)
 
 export const reasons = (h: Health): string[] => {
   const out: string[] = []
@@ -170,6 +175,8 @@ export const reasons = (h: Health): string[] => {
   const inLogs = h.logs.reduce((n, l) => n + l.lockErrors, 0)
   if (inLogs) out.push(`${inLogs} lock error(s) in logs`)
   if (h.links.down.length) out.push(`${h.links.down.length} link(s) down`)
+  const store = storeList(h)
+  if (store.length) out.push(`store errors: ${store.join(', ')}`)
   return out
 }
 
@@ -189,6 +196,8 @@ export const renderHealth = (h: Health): string[] => {
   } else lines.push(`journal: unavailable (${h.journal.why})`)
   lines.push('logs:')
   for (const l of h.logs) lines.push(`  ${l.lockErrors} lock error(s)  ${l.file}${l.note ? `  (${l.note})` : ''}`)
+  const store = storeList(h)
+  if (store.length) lines.push(`store:   ${store.join(', ')} (a full disk or I/O error; writes are retried)`)
   lines.push(`links:   ${h.links.live.length} live${list(h.links.live)}; ${h.links.down.length} down${list(h.links.down)}`)
   const why = reasons(h)
   lines.push(why.length ? `health: attention (${why.join(', ')})` : 'health: ok')

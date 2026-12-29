@@ -29,7 +29,7 @@ import { MemoryStore, hashContent, type MemoryInput } from './store.js'
 import { indexSubjects } from './subjects.js'
 import { frontmatterOf } from './frontmatter.js'
 import { sweep } from './sweep.js'
-import { confirmThread, listThreads, noteThread, openThread, proposeDone, toJson, type ListOptions, type NoteInput, type OpenInput, type Writer } from './thread.js'
+import { confirmThread, listThreads, noteThread, openThread, proposeDone, showThread, toJson, type ListOptions, type NoteInput, type OpenInput, type Writer } from './thread.js'
 import { scopeOfCwd } from './constraints.js'
 import { verify } from './verify.js'
 import { MEMORY_UPSERTED, MEMORY_DELETED } from './types.js'
@@ -64,28 +64,41 @@ const mod: CortexModule = {
     // BOOT RECONCILIATION, before anything can read the graph. A restore that
     // skipped its procedure converges here rather than silently un-redacting,
     // which is the whole reason enforcement is at boot and not at restore.
-    const repaired = reconcileRedactions(journal, store)
-    if (repaired.journalRemoved || repaired.graphRemoved) {
-      ctx.log(
-        `redaction replay: removed ${repaired.journalRemoved} journal record(s) ` +
-          `and ${repaired.graphRemoved} memor(ies) — epoch ${repaired.from} → ${repaired.to}`,
-      )
-    }
+    //
+    // It reads every journal record from every machine, which every hook process paid (19 Dec 2026:
+    // about 400 MB and 0.9 s each, enough to run agent containers out of memory). It is skipped while
+    // the journal files are as they were after the last full run; a restore or rollback of either
+    // side, or any new record, changes the stamp and the full run happens again.
+    const stamp = journal.stamp()
+    if (store.reconciledJournalStamp() !== stamp) {
+      const repaired = reconcileRedactions(journal, store)
+      if (repaired.journalRemoved || repaired.graphRemoved) {
+        ctx.log(
+          `redaction replay: removed ${repaired.journalRemoved} journal record(s) ` +
+            `and ${repaired.graphRemoved} memor(ies) — epoch ${repaired.from} → ${repaired.to}`,
+        )
+      }
 
-    // Retired state is derived from the journal: a graph restored from a backup, or written by an
-    // older version, converges here.
-    try {
-      syncRetirements({ store, journal })
-    } catch (err) {
-      ctx.log(`retirements not synced from the journal: ${err instanceof Error ? err.message : String(err)}`)
-    }
+      // Retired state is derived from the journal: a graph restored from a backup, or written by an
+      // older version, converges here.
+      let retirementsSynced = true
+      try {
+        syncRetirements({ store, journal })
+      } catch (err) {
+        retirementsSynced = false
+        ctx.log(`retirements not synced from the journal: ${err instanceof Error ? err.message : String(err)}`)
+      }
 
-    const integrity = journal.integrity()
-    if (integrity.length) {
-      // Mid-segment corruption. Loud, because the alternative is a disk quietly
-      // eating memories while everything reports healthy.
-      ctx.log(`JOURNAL INTEGRITY: ${integrity.length} damaged record(s)`)
-      for (const e of integrity) ctx.log(`  ${e.segment}:${e.line} — ${e.reason}`)
+      const integrity = journal.integrity()
+      if (integrity.length) {
+        // Mid-segment corruption. Loud, because the alternative is a disk quietly
+        // eating memories while everything reports healthy.
+        ctx.log(`JOURNAL INTEGRITY: ${integrity.length} damaged record(s)`)
+        for (const e of integrity) ctx.log(`  ${e.segment}:${e.line} — ${e.reason}`)
+      }
+      // The stamp from before the run, so a record another process appended meanwhile is still unreconciled;
+      // taken again only when the replay rewrote files itself. A failed or damaged run is not stamped, so it repeats.
+      if (retirementsSynced && !integrity.length) store.setReconciledJournalStamp(repaired.journalRemoved ? journal.stamp() : stamp)
     }
 
     // ── capabilities ────────────────────────────────────────────────────────
@@ -194,6 +207,7 @@ const mod: CortexModule = {
       note: (i: NoteInput, w: Writer, sessionId?: string) => noteThread(threadDeps(sessionId), i, w),
       proposeDone: (i: Parameters<typeof proposeDone>[1], w: Writer, sessionId?: string) => proposeDone(threadDeps(sessionId), i, w),
       confirm: (i: Parameters<typeof confirmThread>[1], w: Writer, sessionId?: string) => confirmThread(threadDeps(sessionId), i, w),
+      show: (i: Parameters<typeof showThread>[1], w: Writer) => showThread(threadDeps(), i, w),
       list: (o: ListOptions) => listThreads(store!, o),
       // Same rows as `thread list --json`, so hooks read them in-process instead of starting the CLI.
       listJson: (o: ListOptions & { cwd?: string }) =>
@@ -204,7 +218,10 @@ const mod: CortexModule = {
     ctx.capabilities.provide('memory.verify', (opts?: { repair?: boolean }) => {
       const r = verify(store!, journal!, machineId(), opts)
       if (r.repaired.length) refreshRules()
-      return r
+      // A hook skips the boot check while the files look unchanged, so damage that keeps a file's size, mtime and
+      // inode (bit rot, an in-place copy with times kept) is found here, by verify's full replay, or at that file's
+      // next append.
+      return { ...r, damaged: journal!.integrity() }
     })
 
     // ── replication seams (private mind, design 3.1). Generic: memory never syncs by itself. ──

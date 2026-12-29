@@ -1,6 +1,7 @@
 /** Session settings (mode, context, orchestrator): defaults, the launcher's variables, the CLI, and the ready-compact hold. */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 
@@ -96,4 +97,23 @@ test('cortex-role session shows and changes the settings; set still declares met
   const rec = role('recycle', '--no-background')
   assert.equal(rec.status, 1)
   assert.match(rec.stderr, /recycle is for context fresh; crew1 keeps its context/)
+})
+
+test('cortex-role delete --archive and leave --archive say where the queue went and send no notice', () => {
+  const { env, root } = isolatedEnv()
+  const role = (as: string, ...a: string[]) => spawnSync(TSX, [ROLE, ...a, '--as', as], { env, encoding: 'utf-8' })
+  role('boss1', 'join', 'boss', '--create')
+  role('crew1', 'join', 'crew', '--create')
+  role('boss1', 'send', 'crew', 'do it')
+  const left = role('crew1', 'leave', 'crew', '--archive').stdout
+  const file = /archived to (\S+), no notices sent/.exec(left)?.[1]
+  assert.ok(file, left)
+  assert.equal(path.dirname(file!), path.join(root, 'state', 'data', 'comms', 'archive'))
+  assert.match(fs.readFileSync(file!, 'utf-8'), /"body": "do it"/)
+  assert.match(role('boss1', 'inbox').stdout, /no new messages/)
+
+  role('crew1', 'join', 'crew', '--create')
+  role('boss1', 'send', 'crew', 'again')
+  assert.match(role('boss1', 'delete', 'crew', '--archive').stdout, /^role crew deleted; 1 unhandled message\(s\) archived to \S+crew\.\S+\.json, no notices sent$/m)
+  assert.match(role('crew1', 'leave', 'boss', '--keep', '--archive').stderr, /--archive does not apply/)
 })

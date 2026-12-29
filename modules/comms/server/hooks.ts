@@ -1,6 +1,9 @@
+import path from 'node:path'
+
 import type { ModuleCtx } from '../../../core/ctx.js'
 import { SESSION_START_SHARE_BYTES, clipToBytes, type SubscriberResponse } from '../../../core/aggregate.js'
-import { addReminder, takeReminderNote } from '../../../core/pendingReminders.js'
+import { addReminder, dropReminder, takeReminderNote } from '../../../core/pendingReminders.js'
+import { LISTENER_TEXT, listenerInstalled } from './waker.js'
 import { cliPath, deliveryText, metaFor, notMemberText, openComms, resolveMember, type HookPayload } from './session.js'
 import { completeHeld, heldRenames } from './renames.js'
 import type { Comms } from './comms.js'
@@ -20,7 +23,7 @@ import {
 } from './watchState.js'
 import { isVerbose } from './verbose.js'
 import { carryover } from './carryover.js'
-import { threadsFromCli, type ThreadSource } from './readiness.js'
+import { threadsFromIndex, type ThreadSource } from './readiness.js'
 import { clearHold, holdNote, isDefault, readSettings, seedFromEnv, settingsLine, type SessionSettings } from './sessionMode.js'
 
 /**
@@ -38,8 +41,8 @@ export const handle = async (
   event: 'SessionStart' | 'UserPromptSubmit',
   open: (dataDir: string) => { local: LocalIdentity; comms: Comms } = openComms,
   env: NodeJS.ProcessEnv = process.env,
-  // Under the subscriber budget: a slow read costs only the pairing of replies with threads.
-  threads: ThreadSource = threadsFromCli(1_000),
+  // Memory's data dir is the sibling of this module's: both sit under the one data root.
+  threads: ThreadSource = threadsFromIndex(path.join(path.dirname(ctx.dataDir), 'memory')),
 ): Promise<SubscriberResponse> => {
   const p = (payload ?? {}) as HookPayload
   // Subagents and headless runs (claude -p, the SDK) cannot keep a watcher and
@@ -98,11 +101,15 @@ export const handle = async (
       const hold = holdNote(ctx.dataDir, r.member)
       if (hold) lines.push(hold)
     }
+    // A watcher re-armed since the Stop that noted its lapse: the note no longer holds.
+    if (event === 'UserPromptSubmit' && p.session_id && watchStatus(ctx.dataDir, r.member).kind === 'live') dropReminder(ctx.dataDir, p.session_id, WATCH_NOTE_KEY)
     const note = event === 'UserPromptSubmit' && p.session_id ? takeReminderNote(ctx.dataDir, p.session_id) : undefined
     if (note) lines.push(note)
 
     const watch = watchStatus(ctx.dataDir, r.member)
-    if (event === 'SessionStart' && watch.kind !== 'live') {
+    if (listenerInstalled(env)) {
+      if (event === 'SessionStart') lines.push(LISTENER_TEXT)
+    } else if (event === 'SessionStart' && watch.kind !== 'live') {
       // Telling the session at start counts as its reminder, so the first
       // prompt does not repeat it; only a later lapse is mentioned again.
       takeReminder(ctx.dataDir, r.member, p.session_id, watch)
@@ -171,7 +178,7 @@ export const fitShare = (lines: string[], bulky: Set<string>, share: number): st
     .filter(Boolean)
 }
 
-export const NEXT_STEP_HINT = "Write every open thread's next step as your last action, then run it; a thread carrying a claim names the claim id in next_step or links."
+export const NEXT_STEP_HINT = "Write the next step of each thread you worked on this session as your last action, then run it; a thread carrying a claim names the claim id in next_step or links."
 
 const modeHint = (s: SessionSettings): string => {
   const cli = cliPath()
@@ -183,19 +190,21 @@ const modeHint = (s: SessionSettings): string => {
   return ` ${text[0]!.toUpperCase()}${text.slice(1)}. ${NEXT_STEP_HINT}`
 }
 
+/** The pending-reminder key for a watcher lapse noted at Stop. */
+export const WATCH_NOTE_KEY = 'comms-watch'
+
 /**
- * Stop: a comms member may not end a turn deaf after being told (19 Oct 2026:
- * "pause means no new work, never unreachable"). An instruction to re-arm was
- * not enough: a session woken by the watcher's own expiry notice decided to
- * leave it off. So the turn is held open with the re-arm instruction, at most
- * STOP_BLOCKS_PER_LAPSE times per lapse, so a session that cannot run Monitor
- * is never looped.
+ * Stop: a comms member that ends a turn deaf after being told (19 Oct 2026: "pause means no new
+ * work, never unreachable") gets the re-arm instruction again at its next prompt.
  *
- * Claude Code shows every hold as a hook error, so it is kept to the cases
- * stopShouldHold names. A watcher that lapses during the turn is not held for:
- * its Monitor-ended notice wakes the session and the prompt reminder tells it.
- * A recent `cortex-role standdown` means the stop was chosen: nothing is held
- * or noted.
+ * The turn is NOT held open. Holding it was how this began (a session woken by its watcher's expiry
+ * notice once left it off), but Claude Code shows every hold as "Stop hook reported a problem", and a
+ * routine lapse overnight then read as a Cortex failure the next morning (9 Dec 2026: Corey, "We
+ * cant announce v2 with these bugs"). So the note waits in the pending reminders, model-only context
+ * at the next prompt, once per lapse, and is dropped if the watcher is live again by then. A
+ * Monitor-ended notice or an incoming message is a prompt too, so an agent is told at its next event.
+ * Which lapses are noted is stopShouldHold's rule. A recent `cortex-role standdown` means the stop
+ * was chosen: nothing is noted.
  *
  * A Monitor started late in the turn may not have written its state yet, so a
  * watcher that is not live is given a short grace before the verdict.
@@ -217,6 +226,11 @@ export const handleStop = async (
     if (!member || !local.member(member)) return undefined
     const sd = standDown(ctx.dataDir, member)
     if (sd && Date.now() - sd.at < STAND_DOWN_MS) return undefined
+    // The listener hook re-arms itself at this very Stop: there is no lapse for the model to fix.
+    if (listenerInstalled(env)) {
+      if (comms && p.session_id) await noteAwaits(ctx.dataDir, p.session_id, local, comms, member)
+      return undefined
+    }
 
     const promptAt = lastPromptAt(ctx.dataDir, member)
     let watch: WatchStatus = watchStatus(ctx.dataDir, member)
@@ -226,18 +240,18 @@ export const handleStop = async (
         watch = watchStatus(ctx.dataDir, member)
       }
     }
-    if (!stopShouldHold(watch, promptAt) || !takeStopBlock(ctx.dataDir, member, p.session_id, watch)) {
-      if (comms && p.session_id) await noteAwaits(ctx.dataDir, p.session_id, local, comms, member)
-      return undefined
+    if (p.session_id && stopShouldHold(watch, promptAt) && takeStopBlock(ctx.dataDir, member, p.session_id, watch)) {
+      const since = watch.kind === 'lapsed' ? ` since ${new Date(watch.at).toISOString().slice(11, 16)}Z` : ''
+      addReminder(
+        ctx.dataDir,
+        p.session_id,
+        WATCH_NOTE_KEY,
+        `Cortex comms: re-arm your watcher. ${member} has had no live watcher${since}, so messages to it wait unseen. ` +
+          `A pause means no new work, never unreachable. ${watchInstruction(cliPath())}`,
+      )
     }
-    const since = watch.kind === 'lapsed' ? ` since ${new Date(watch.at).toISOString().slice(11, 16)}Z` : ''
-    return {
-      decision: 'deny',
-      reason:
-        'Cortex reminder (not an error): re-arm your watcher. ' +
-        `${member} has no live watcher${since}, so messages to it wait unseen. ` +
-        `Re-arm it now, before ending the turn; a pause means no new work, never unreachable. ${watchInstruction(cliPath())}`,
-    }
+    if (comms && p.session_id) await noteAwaits(ctx.dataDir, p.session_id, local, comms, member)
+    return undefined
   } catch (err) {
     ctx.log(`comms stop check skipped (${err instanceof Error ? err.message : String(err)})`)
     return undefined
@@ -260,6 +274,10 @@ const noteAwaits = async (dataDir: string, session: string, local: LocalIdentity
   }
 }
 
-/** One line: how to listen live. Monitor caps a watch at 30 minutes, so it is re-armed. */
+/** How to listen live: nothing to do with the listener hook installed, else the Monitor watcher. */
+export const listenInstruction = (cli: string, env: NodeJS.ProcessEnv = process.env): string =>
+  listenerInstalled(env) ? LISTENER_TEXT.replace(/^Cortex comms: /, '') : watchInstruction(cli)
+
+/** One line: how to listen with a Monitor (installs without the listener hook). Monitor caps a watch at 30 minutes, so it is re-armed. */
 export const watchInstruction = (cli: string): string =>
   `To receive messages as they arrive, start a Monitor with command "${cli} watch" and timeout_ms 1800000; when it prints "watch window ended", start it again.`

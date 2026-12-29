@@ -19,6 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { tsxBin } from '../../../core/paths.js'
+import { readThreadIndex } from '../../memory/server/api.js'
 import type { Comms, InboxItem } from './comms.js'
 import type { LocalIdentity } from './identity.js'
 import { clearHold, HOLD_MS, readHold, readSettings, recordHold, type Hold } from './sessionMode.js'
@@ -67,6 +68,13 @@ export const threadsFromCli = (timeoutMs = 10_000, opts: { env?: NodeJS.ProcessE
       },
     )
   })
+
+/**
+ * The member's open threads from the index file memory keeps beside its data (every thread write
+ * rewrites it), so a hook reads them without spawning the CLI. No index means no thread was ever
+ * written for the member, which is no threads, not an error.
+ */
+export const threadsFromIndex = (memoryDir: string): ThreadSource => async (member) => readThreadIndex(memoryDir, member) ?? []
 
 export const isOpen = (t: Thread) => t.status !== 'done'
 
@@ -230,9 +238,14 @@ export const readyCompact = async (d: ReadyDeps & { where: ReadyEnv }): Promise<
   return { ok: true, lines: [`sent ${r.id} to ${s.orchestrator}. Compact pending: answer any new event with one line and start no new work until it lands.`] }
 }
 
-/** The recycle flag the launcher reads: $XDG_STATE_HOME/ckn/recycle, else ~/.local/state/ckn/recycle. */
-export const recycleFlagPath = (env: NodeJS.ProcessEnv = process.env): string =>
-  path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local', 'state'), 'ckn', 'recycle')
+/**
+ * The recycle flag the launcher reads. The launcher names it in CKN_RECYCLE_FLAG; without that it
+ * is the member's own, $XDG_STATE_HOME/ckn/recycle.<member> (else under ~/.local/state), so two
+ * sessions in one container never restart each other.
+ */
+export const recycleFlagPath = (member: string, env: NodeJS.ProcessEnv = process.env): string =>
+  env.CKN_RECYCLE_FLAG ||
+  path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local', 'state'), 'ckn', `recycle.${member.replace(/[^\w.-]/g, '_')}`)
 
 export type Terminator = { find: () => number | undefined; kill: (pid: number) => void }
 
@@ -273,7 +286,7 @@ export const recycle = async (
   const now = d.now ?? Date.now()
   recordStandDown(d.dir, { member: d.member, ...(d.sessionId ? { sessionId: d.sessionId } : {}), at: now })
   clearHold(d.dir, d.member)
-  const flag = recycleFlagPath(d.env)
+  const flag = recycleFlagPath(d.member, d.env)
   fs.mkdirSync(path.dirname(flag), { recursive: true })
   fs.writeFileSync(flag, `member=${d.member}\nreason=${d.reason.replace(/\s+/g, ' ').trim()}\n`)
   d.terminator.kill(pid)

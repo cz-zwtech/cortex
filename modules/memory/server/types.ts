@@ -113,7 +113,17 @@ export type ObservedEdge = {
   firstAt: number
   lastAt: number
 }
-export type DerivedEdge = { src: string; dst: string; rel: DerivedRel; score: number }
+/** The relations kept event by event in `use_events`, as well as on the edge. */
+export const EVENT_RELS = ['surfaced_in', 'used_in'] as const
+export type UseEvent = {
+  memory: string
+  session: string
+  rel: (typeof EVENT_RELS)[number]
+  at: number
+  /** 'backfill' when the time was spread from an edge that predates use_events, not observed. */
+  source: 'observed' | 'backfill'
+}
+export type DerivedEdge ={ src: string; dst: string; rel: DerivedRel; score: number }
 
 /** What a memory-module event carries. */
 export type MemoryUpserted = { id: string; source: string; contentHash: string; at: number }

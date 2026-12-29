@@ -18,7 +18,7 @@
  * declined to run, `degradedFrom` with the reason. Silence is never the report.
  */
 
-import { queryTerms } from './relevance.js'
+import { queryTerms, terms } from './relevance.js'
 import type { EmbeddingEstimator } from './embedding.js'
 import type { MemoryStore } from './store.js'
 import type { Memory } from './types.js'
@@ -72,13 +72,62 @@ export type Seed = {
  */
 export const MIN_TERM_LENGTH = 3
 
-export const lexicalSeed = (store: MemoryStore): Seed => ({
+/** A prompt's recall uses at most this many terms (Corey's go, 8 Dec 2026: prompt hook timeouts). */
+export const MAX_QUERY_TERMS = 16
+/** The longest terms first, as a cheap stand-in for rarity; only these are counted for the real one. */
+export const TERM_POOL = 32
+/** The end of a prompt, where its question usually is: these terms are always counted. */
+export const ASK_CHARS = 200
+
+/**
+ * A long prompt cut to its rarest terms, in its own words and order.
+ *
+ * Every recall term costs a LIKE scan over every memory's text (searchTerms, documentFrequency), and
+ * the hook cannot interrupt that work, so a pasted page of a prompt ran the hook past its timeout and
+ * lost the whole recall block. Rare words carry the match; common ones mostly add candidates.
+ * Rarity needs a scan per term, so only TERM_POOL terms are counted: those in the prompt's last
+ * ASK_CHARS (where the question usually is), then the longest of the rest. A term found in no
+ * memory is dropped, since it can match nothing. The kept words keep their case, which proper-noun
+ * matching reads. When none of the pool is found anywhere, nothing is kept and recall finds nothing,
+ * as it would have.
+ */
+export type CappedQuery = {
+  query: string
+  /** Document frequencies already counted while choosing, so recall need not count them again. */
+  frequencies: Map<string, number>
+}
+
+export const capQuery = (store: Pick<MemoryStore, 'documentFrequency'>, query: string, max = MAX_QUERY_TERMS, pool = TERM_POOL): CappedQuery => {
+  const all = [...queryTerms(query)].filter((t) => t.length >= MIN_TERM_LENGTH)
+  if (all.length <= max) return { query, frequencies: new Map() }
+  // The question usually comes last, after whatever was pasted: its terms always get counted.
+  const ask = [...queryTerms(query.slice(-ASK_CHARS))].filter((t) => all.includes(t)).slice(0, pool)
+  const rest = all.filter((t) => !ask.includes(t)).sort((a, b) => b.length - a.length)
+  const longest = [...ask, ...rest].slice(0, pool)
+  const df = new Map(longest.map((t) => [t, store.documentFrequency(t)]))
+  // A term no memory contains can match nothing: it goes first. Then the rarest of the rest.
+  const found = longest.filter((t) => df.get(t)! > 0)
+  const keep = new Set(found.sort((a, b) => df.get(a)! - df.get(b)! || b.length - a.length).slice(0, max))
+  // Each kept term once, at its first appearance: a repeated word adds nothing to a term set.
+  const seen = new Set<string>()
+  const capped = query
+    .split(/\s+/)
+    .filter((w) => {
+      const fresh = [...terms(w)].filter((t) => keep.has(t) && !seen.has(t))
+      fresh.forEach((t) => seen.add(t))
+      return fresh.length > 0
+    })
+    .join(' ')
+  return { query: capped, frequencies: df }
+}
+
+export const lexicalSeed = (store: MemoryStore, frequencies?: Map<string, number>): Seed => ({
   kind: 'lexical',
   available: () => ({ ok: true }),
   seed: (query, k) => {
     const terms = [...queryTerms(query)].filter((t) => t.length >= MIN_TERM_LENGTH)
     if (!terms.length) return store.search(query, k).filter((m) => m.authorship !== 'extracted')
-    return store.searchTerms(terms, k)
+    return store.searchTerms(terms, k, frequencies)
   },
 })
 

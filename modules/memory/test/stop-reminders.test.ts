@@ -51,7 +51,7 @@ test('ask: a factual closing question memory covers is not held at Stop; the nex
   assert.equal(next('a1'), undefined, 'delivered once')
 })
 
-test('audit: a reply for an external target that breaks a deny rule still holds, worded as a reminder', () => {
+test('audit: a reply for an external target that breaks a deny rule goes back as Stop context, never a block', () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-audit-'))
   dirs.push(dataDir)
   const rule: Rule = {
@@ -69,7 +69,7 @@ test('audit: a reply for an external target that breaks a deny rule still holds,
   }
   const ctx = { dataDir, log: () => {}, capabilities: { get: () => ({ list: () => [rule] }) } } as unknown as ModuleCtx
   noteTarget(dataDir, 't1', 'draft a slack message to the client about the launch')
-  const r = onStopAudit({ session_id: 't1', last_assistant_message: 'Launch is Friday. TODO: confirm the venue.' }, ctx) as { decision?: string; reason?: string }
-  assert.equal(r.decision, 'deny')
-  assert.match(r.reason!, /^Cortex reminder \(not an error\): Cortex refused this chat reply/)
+  const r = onStopAudit({ session_id: 't1', last_assistant_message: 'Launch is Friday. TODO: confirm the venue.' }, ctx) as { decision?: string; additionalContext?: string }
+  assert.equal(r.decision, undefined, 'a block shows as "Stop hook reported a problem"')
+  assert.match(r.additionalContext!, /^Cortex rules check: Cortex refused this chat reply/)
 })

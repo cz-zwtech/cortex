@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { listenerInstalled } from './waker.js'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -182,7 +183,7 @@ export const deliveryText = (member: string, items: InboxItem[], cli: string, ve
 export const notMemberText = (cli: string, joinError?: string): string =>
   `Cortex comms: this session is not on the comms bus${joinError ? ` (${joinError})` : ''}. ` +
   `To join: ${cli} join <role> (add --create for a new role); ${cli} who --mesh lists the roles. ` +
-  `Then start a Monitor with command "${cli} watch" and timeout_ms 1800000. ` +
+  (listenerInstalled() ? 'Messages then wake this session on their own (the background listener hook). ' : `Then start a Monitor with command "${cli} watch" and timeout_ms 1800000. `) +
   'V1 commands (ckn-bus, ckn-pause-context) are retired; do not use them.'
 
 export const cliPath = (repoRoot = path.resolve(import.meta.dirname, '..', '..', '..')) =>

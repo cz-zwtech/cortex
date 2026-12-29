@@ -11,7 +11,10 @@ npm test                # every suite, each in an isolated sandbox
 ```
 
 Node.js 22 or later. `npm test` never touches your real Claude Code config or memory: under test,
-every path that would reach them is refused.
+every path that would reach them is refused. Run single test files through `npm test` too: a bare
+`node --test` or `tsx --test` skips that sandbox, and tests that write memory state then fail on the
+refusal by design. Every module test file must be listed under `tests` in its `module.json`; the
+runner runs only listed files, and a test checks that none is left out.
 
 The container simulations under `test/sim` run multi-node and multi-user setups in throwaway
 containers. They need Docker and the lab image:

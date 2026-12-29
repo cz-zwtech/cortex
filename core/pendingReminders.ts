@@ -24,6 +24,15 @@ export const addReminder = (dataDir: string, session: string, key: string, text:
   fs.writeFileSync(f, JSON.stringify({ ...read(f), [key]: text }))
 }
 
+/** Drop one pending reminder that no longer holds (its condition cleared before the next prompt). */
+export const dropReminder = (dataDir: string, session: string, key: string) => {
+  const f = file(dataDir, session)
+  const r = read(f)
+  if (!(key in r)) return
+  delete r[key]
+  fs.writeFileSync(f, JSON.stringify(r))
+}
+
 /** The session's pending reminders, removed as they are read so each is delivered once. */
 export const takeReminders = (dataDir: string, session: string): string[] => {
   const f = file(dataDir, session)

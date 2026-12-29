@@ -34,7 +34,7 @@
  * that cannot be configured into a filter.
  */
 
-import type { Memory } from './types.js'
+import type { Memory, UseEvent } from './types.js'
 
 /**
  * Where a candidate came from, and what it scored on.
@@ -71,6 +71,8 @@ export type Signals = {
   scopeBonus: number
   pinBonus: number
   decayPenalty: number
+  /** Share of its recent showings no reply used (`wasteRatio`), 0 when exempt. */
+  wastePenalty: number
   hopPenalty: number
 }
 
@@ -98,6 +100,7 @@ export type Weights = {
   scope: number
   pin: number
   decay: number
+  waste: number
   hop: number
   /** Recency half-life, ms. Bigger = recency matters for longer. */
   recencyHalfLifeMs: number
@@ -143,32 +146,53 @@ export const INHERITED_WEIGHTS: Weights = {
   scope: 0.15,
   pin: 0.3,
   decay: 0.3,
+  // Not from V1: the counterweight to usage (C2), chosen small and as unvalidated as the rest.
+  waste: 0.1,
   hop: 0.05,
   recencyHalfLifeMs: 30 * 24 * 60 * 60 * 1000,
   unvalidated: true,
 }
 
 /**
- * Usage bonus: POSITIVE-ONLY, log-shaped, and CLAMPED TO 1.
+ * Usage bonus: ACT-R base-level activation over the times a reply USED the
+ * memory, POSITIVE-ONLY, and CLAMPED TO 1.
  *
- * Positive-only is cold-start fairness — a memory nobody has used yet must not
- * be PENALISED for it, or nothing new can ever surface and the ranking freezes
+ *   B = ln( sum over uses of t_j ^ -USE_DECAY )
+ *
+ * with t_j the age of use j in days (Anderson and Schooler 1991). Each use
+ * counts by its own age, so a memory used once yesterday outranks one used ten
+ * times two hundred days ago: frequency and recency of USE in one number. This
+ * is a different clock from `recencyBonus`, which reads authored time; neither
+ * reads the other's.
+ *
+ * Ages are floored at a day so a use minutes ago does not swamp the sum. B is
+ * mapped linearly onto [0, 1]: one use a year old is 0, a hundred uses today is
+ * 1 (the old count bonus saturated at a hundred too). Uses after `asOf` are
+ * ignored so a past ranking can be recomputed.
+ *
+ * Positive-only is cold-start fairness: a memory nobody has used yet must not be
+ * PENALISED for it, or nothing new can ever surface and the ranking freezes
  * around whatever was popular first.
  *
- * THE CLAMP IS A BUG FIX, not tidiness. The log shape was described as
- * "saturation" and is not saturating: `log1p(n)/log1p(100)` passes 1.0 at n=100
- * and keeps climbing — 1.50 at 1,000, 2.00 at 10,000. Weighted at 0.2 that is
- * 0.40, against 0.55 for a PERFECT similarity match. So a heavily-surfaced
- * memory really could dominate every query, which is the exact thing the
- * original comment claimed the log prevented.
- *
- * It also makes the score's ceiling computable, which is what lets traversal
- * stop provably losslessly rather than at a tuned depth — see `scoreCeiling`.
- * An unbounded signal makes an admissible bound impossible, so this was
- * load-bearing in two directions at once.
+ * THE CLAMP IS LOAD-BEARING. An unbounded usage signal once let a heavily used
+ * memory outweigh a perfect similarity match, and it makes `scoreCeiling`
+ * unsound, so traversal could no longer stop provably losslessly.
  */
-export const usageBonus = (surfaceCount: number): number =>
-  surfaceCount <= 0 ? 0 : Math.min(1, Math.log1p(surfaceCount) / Math.log1p(100))
+export const USE_DECAY = 0.5
+export const USE_AGE_UNIT_MS = 24 * 60 * 60 * 1000
+const USE_ACTIVATION_FLOOR = Math.log(Math.pow(365, -USE_DECAY))
+const USE_ACTIVATION_CEILING = Math.log(100)
+
+export const usageBonus = (usedAt: number[], asOf: number): number => {
+  let sum = 0
+  for (const at of usedAt) {
+    if (at > asOf) continue
+    sum += Math.pow(Math.max(1, (asOf - at) / USE_AGE_UNIT_MS), -USE_DECAY)
+  }
+  if (sum === 0) return 0
+  const b = (Math.log(sum) - USE_ACTIVATION_FLOOR) / (USE_ACTIVATION_CEILING - USE_ACTIVATION_FLOOR)
+  return Math.min(1, Math.max(0, b))
+}
 
 /** Exponential recency, on AUTHORED time — the clock the user thinks in. */
 export const recencyBonus = (authoredAt: number, asOf: number, halfLifeMs: number): number => {
@@ -264,6 +288,62 @@ export const decayPenalty = (
   return { penalty: coldness * (d.isStandingDirective ? STANDING_DIRECTIVE_DAMPING : 1) }
 }
 
+/**
+ * Waste: the share of a memory's last WASTE_WINDOW showings that no reply used.
+ *
+ * The counterweight to usage. What is shown gets used more because it was
+ * shown, so a use-based bonus alone lets popularity run away. A showing counts
+ * as used when the same session used the memory before showing it again. Below
+ * WASTE_MIN_SHOWN showings there is too little to judge and waste is 0.
+ * Events after `asOf` are ignored, as for usage. Backfilled events are ignored
+ * too: their times are spread evenly, so a use can land before the showing it
+ * graded.
+ *
+ * A showing is pending until a Stop in its session has run after it, and
+ * pending showings are left out entirely: `gradedAt` holds each session's last
+ * grading time. Session start's showings are graded at every Stop, so one Stop
+ * after them is enough.
+ *
+ * Grading was first recorded at `gradedSince`, so older showings could never be
+ * graded. Those more than a day older count as graded, as they did before; the
+ * day before stays pending, since a session live at the switch can still Stop.
+ *
+ * Use is graded from the reply's text, so a memory acted on without being
+ * quoted reads as waste: the weight is kept small for that reason.
+ */
+export const WASTE_WINDOW = 20
+export const WASTE_MIN_SHOWN = 5
+const GRADED_HISTORY_MARGIN_MS = 24 * 60 * 60 * 1000
+
+export const wasteRatio = (
+  events: UseEvent[],
+  gradedAt: ReadonlyMap<string, number>,
+  gradedSince: number,
+  asOf: number,
+): number => {
+  const known = events.filter((e) => e.at <= asOf && e.source === 'observed')
+  const shown = known.filter((e) => e.rel === 'surfaced_in')
+  const historyBefore = gradedSince - GRADED_HISTORY_MARGIN_MS
+  const graded = shown.filter((s) => s.at < historyBefore || s.at <= (gradedAt.get(s.session) ?? -Infinity))
+  const recent = graded.slice(-WASTE_WINDOW)
+  if (recent.length < WASTE_MIN_SHOWN) return 0
+  const uses = known.filter((e) => e.rel === 'used_in')
+  const unused = recent.filter((s) => {
+    const next = shown.find((n) => n.session === s.session && n.at > s.at)?.at ?? Infinity
+    return !uses.some((u) => u.session === s.session && u.at >= s.at && u.at < next)
+  })
+  return unused.length / recent.length
+}
+
+/**
+ * The decay rungs that also exempt from waste: the human's flags and live
+ * threads. The time rungs do not: a memory shown five times has had its chance.
+ * Rule memories are exempt too; they load through rules.md, not by rank.
+ */
+const WASTE_EXEMPT: DecayExemption[] = ['pinned', 'protected', 'live-thread']
+
+export const wastePenalty = (d: DecayInput & { isRule: boolean }, ratio: number, asOf: number): number =>
+  d.isRule || LADDER.some((rung) => WASTE_EXEMPT.includes(rung.name) && rung.test(d, asOf)) ? 0 : ratio
 
 /**
  * The highest score ANY candidate at this depth could possibly achieve.
@@ -284,7 +364,7 @@ export const decayPenalty = (
  *
  *   Σ(positive weights) − w.hop × d
  *
- * (Decay only ever subtracts, so its best case is 0 and it drops out.)
+ * (Decay and waste only ever subtract, so their best case is 0 and they drop out.)
  *
  * Once that ceiling falls below the k-th best score already in hand, NO deeper
  * hop can change the output — so expansion stops, and stops **provably
@@ -324,6 +404,7 @@ export const boundedSignals = (s: Signals): boolean =>
     s.scopeBonus,
     s.pinBonus,
     s.decayPenalty,
+    s.wastePenalty,
   ].every(
     (v) => v >= 0 && v <= 1,
   )
@@ -365,6 +446,7 @@ export const rankCandidates = (
       s.scopeBonus * w.scope +
       s.pinBonus * w.pin -
       s.decayPenalty * w.decay -
+      s.wastePenalty * w.waste -
       s.hopPenalty * w.hop
     return { ...c, score }
   })

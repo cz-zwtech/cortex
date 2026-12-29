@@ -52,6 +52,7 @@ const sig = (over: Partial<Signals> = {}): Signals => ({
   scopeBonus: 0,
   pinBonus: 0,
   decayPenalty: 0,
+  wastePenalty: 0,
   hopPenalty: 0,
   ...over,
 })
@@ -62,6 +63,8 @@ const cand = (id: string, s: Partial<Signals> = {}, m: Partial<Memory> = {}): Ca
 })
 
 const NOW = 1_000_000_000_000
+/** n uses, all today. */
+const uses = (n: number) => Array.from({ length: n }, () => NOW)
 
 // ── the weights carry their own provenance ───────────────────────────────────
 
@@ -220,15 +223,14 @@ test('rankCandidates is PURE — same inputs, same output, no clock read', () =>
 test('USAGE IS POSITIVE-ONLY — a never-surfaced memory is not penalised', () => {
   // Penalising zero-usage freezes the ranking around whatever was popular first
   // and nothing new can ever surface.
-  assert.equal(usageBonus(0), 0)
-  assert.equal(usageBonus(-3), 0)
-  assert.ok(usageBonus(1) > 0)
+  assert.equal(usageBonus([], NOW), 0)
+  assert.ok(usageBonus(uses(1), NOW) > 0)
 })
 
 test('usage SATURATES — one much-used memory cannot dominate every query', () => {
-  const a = usageBonus(10) - usageBonus(1)
-  const b = usageBonus(1000) - usageBonus(991)
-  assert.ok(b < a, 'the same 9 extra surfacings are worth less when already popular')
+  const a = usageBonus(uses(10), NOW) - usageBonus(uses(1), NOW)
+  const b = usageBonus(uses(80), NOW) - usageBonus(uses(71), NOW)
+  assert.ok(b < a, 'the same 9 extra uses are worth less when already popular')
 })
 
 // ── decay: the ladder is data ────────────────────────────────────────────────
@@ -362,10 +364,10 @@ test('USAGE ACTUALLY SATURATES NOW — it did not, and that was a real defect', 
   // 2.00 at 10,000. Weighted at 0.2 that is 0.40 against 0.55 for a PERFECT
   // similarity match — so a heavily-surfaced memory could dominate every query,
   // which is exactly what the "log saturation" comment claimed it prevented.
-  assert.equal(usageBonus(100), 1)
-  assert.equal(usageBonus(1_000), 1, 'was 1.497')
-  assert.equal(usageBonus(10_000), 1, 'was 1.996')
-  assert.ok(usageBonus(10) < 1, 'and still discriminates below the clamp')
+  assert.equal(usageBonus(uses(100), NOW), 1)
+  assert.equal(usageBonus(uses(1_000), NOW), 1, 'was 1.497')
+  assert.equal(usageBonus(uses(10_000), NOW), 1, 'was 1.996')
+  assert.ok(usageBonus(uses(10), NOW) < 1, 'and still discriminates below the clamp')
 })
 
 test('the ceiling DECREASES with depth — otherwise there is no stopping rule', () => {

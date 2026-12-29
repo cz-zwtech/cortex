@@ -183,6 +183,10 @@ export const queryRelevance = (query: string, content: string, opts: RelevanceOp
  *   - a long query dilutes coverage, so half of `min` will do when the head
  *     matched and so did another term ("check linear for anything waiting on
  *     me..." against a memory named for Linear sat at 0.14).
+ *
+ * `strict` drops that half-bar path: on long prompts it carried off-topic hits
+ * at 0.10 to 0.17 while the on-topic ones sat at 0.25 and above.
  */
-export const clearsFloor = (m: Pick<QueryMatch, 'score' | 'matched' | 'inHead' | 'topical'>, min: number): boolean =>
-  m.topical && ((m.score >= min && (m.matched >= 2 || m.inHead)) || (m.score >= min / 2 && m.inHead && m.matched >= 2))
+export const clearsFloor = (m: Pick<QueryMatch, 'score' | 'matched' | 'inHead' | 'topical'>, min: number, opts: { strict?: boolean } = {}): boolean =>
+  m.topical &&
+  ((m.score >= min && (m.matched >= 2 || m.inHead)) || (!opts.strict && m.score >= min / 2 && m.inHead && m.matched >= 2))

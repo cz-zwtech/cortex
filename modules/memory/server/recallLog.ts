@@ -17,8 +17,8 @@ import path from 'node:path'
 export type RecallLogRow = {
   at: number
   session?: string
-  /** Which surface asked: a prompt, a write about to happen, or a reply ending in a question. */
-  event: 'prompt' | 'write' | 'ask'
+  /** Which surface asked: session start, a prompt, a write about to happen, or a reply ending in a question. */
+  event: 'start' | 'prompt' | 'write' | 'ask'
   /** 2 for the expanded re-query after a first pass came back empty or weak; absent for a single pass. */
   pass?: 1 | 2
   via: string
@@ -31,6 +31,8 @@ export type RecallLogRow = {
   trimmed: string[]
   suppressed: string[]
   belowMinSim: number
+  /** Cleared the minimum similarity, then fell below the prompt-time relative cut. Absent where no relative cut ran. */
+  belowRelativeSim?: number
   /** Ranked hits that were left out whole because they did not fit the budget. */
   droppedForSize: number
   droppedByFloor: number

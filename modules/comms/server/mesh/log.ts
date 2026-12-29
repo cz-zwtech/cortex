@@ -153,6 +153,37 @@ export const isBusy = (err: unknown): boolean => {
   return typeof code === 'string' && (code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED'))
 }
 
+/**
+ * The store failing under the daemon rather than a bug in it: busy, a full disk, an I/O error, from
+ * SQLite or the status file. Retried on the next tick; a full disk killed every daemon on a shared pool
+ * on 10 Dec 2026, and one with no systemd unit stayed down until a person restarted it.
+ */
+export const storageErrorCode = (err: unknown): string | undefined => {
+  const code = (err as { code?: unknown })?.code
+  if (typeof code !== 'string') return undefined
+  return /^SQLITE_(BUSY|LOCKED|FULL|IOERR|READONLY)/.test(code) || ['ENOSPC', 'EIO', 'EDQUOT', 'EROFS'].includes(code) ? code : undefined
+}
+
+export type StoreErrors = Record<string, { count: number; lastAt: number }>
+
+/**
+ * A timer body that skips its tick on a storage error, counting it by code, and retries on the next.
+ * Anything else is a bug and still throws. Said on the first of a code and every hundredth after.
+ */
+export const guardStorage = (errors: StoreErrors, what: string, body: () => void, now: () => number = Date.now) => (): void => {
+  try {
+    body()
+  } catch (err) {
+    const code = storageErrorCode(err)
+    if (!code) throw err
+    const seen = (errors[code] ??= { count: 0, lastAt: 0 })
+    seen.count++
+    seen.lastAt = now()
+    if (seen.count === 1 || seen.count % 100 === 0)
+      console.error(`cortex-mesh: ${code} in ${what} (${seen.count} so far); skipped, retrying next tick: ${(err as Error).message}`)
+  }
+}
+
 export class MeshLog {
   readonly db: Database.Database
   constructor(

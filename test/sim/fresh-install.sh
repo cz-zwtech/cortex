@@ -56,7 +56,7 @@ A 'cat /tmp/install.out' | sed 's/^/    /' | head -30
 check "comms, gateway, memory, private-mind and telegram are installed" A '[ "$(ls ~/.config/ckn/modules | tr "\n" " ")" = "comms gateway memory private-mind telegram " ]'
 check "cortex-status: healthy, nothing blocked or failed" A "$T bin/cortex-status.ts | grep -q 'healthy' && ! $T bin/cortex-status.ts | grep -qiE 'blocked|failed'"
 check "core's commands are in place (status, statusline, update, rename)" A 'for c in status statusline update rename; do [ -f ~/.claude/commands/cortex-$c.md ] || exit 1; done'
-check "the hooks are in the user's settings" A 'grep -q cortex-hook.ts ~/.claude/settings.json'
+check "the hooks are in the user's settings" A 'grep -qE 'cortex-hook\.(ts|mjs)' ~/.claude/settings.json'
 check "the status line segments of memory and comms are linked" A '[ "$(ls ~/.config/ckn/statusline.d | tr "\n" " ")" = "10-memory.sh 20-comms.sh " ]'
 check "the status line renders" A 'echo "{\"session_id\":\"s1\"}" | bash bin/cortex-statusline.sh | grep -q "cortex"'
 sweep "after the install"

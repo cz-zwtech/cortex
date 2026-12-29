@@ -21,6 +21,9 @@ git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$(pwd)" ||
 git config core.sharedRepository group
 [ "${1:-}" = "--no-pull" ] || git pull --ff-only
 npm ci --no-audit --no-fund
+# The prebuilt hook (dist/), before the permissions pass so every user in the group can rebuild it.
+# A failed build only means hooks run through tsx.
+node_modules/.bin/tsx bin/cortex-build.ts || echo "prebuilt hook not built; hooks run through tsx"
 # npm builds node_modules elsewhere and moves it in, so it arrives with the
 # user's own group, not the checkout's: put it back, then make it writable.
 # Only an owner can chgrp or chmod; whatever another user wrote, that user

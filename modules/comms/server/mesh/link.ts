@@ -15,7 +15,7 @@
  */
 import type WebSocket from 'ws'
 
-import { isBusy, isRecord, sendableTo, type MeshLog, type MeshRecord } from './log.js'
+import { isBusy, storageErrorCode, isRecord, sendableTo, type MeshLog, type MeshRecord } from './log.js'
 import { isValidated, type Intent } from './nodes.js'
 import { isRouteFrame, type RouteFrame } from './router.js'
 
@@ -183,10 +183,13 @@ export class Link {
     try {
       this.#take(text)
     } catch (err) {
-      if (!isBusy(err)) throw err
+      const code = storageErrorCode(err)
+      if (!code) throw err
       const op = OPERATION[(JSON.parse(text) as { t?: string }).t ?? ''] ?? 'an unknown frame'
-      console.error(`cortex-mesh: log busy in ${op}; the frame from ${this.peer?.node ?? 'a peer'} waits ${BUSY_RETRY_MS} ms to be taken again: ${(err as Error).message}`)
+      console.error(`cortex-mesh: log ${isBusy(err) ? 'busy' : `error ${code}`} in ${op}; the frame from ${this.peer?.node ?? 'a peer'} waits ${BUSY_RETRY_MS} ms to be taken again: ${(err as Error).message}`)
       this.#busy = [text]
+      // Backpressure while the store fails: the peer holds its own frames rather than this queue growing for hours.
+      this.#pauseSocket(true)
       setTimeout(() => this.#retryBusy(), BUSY_RETRY_MS).unref()
     }
   }
@@ -201,6 +204,26 @@ export class Link {
         again.push(...waiting.slice(i + 1))
         return
       }
+    }
+    this.#pauseSocket(false)
+  }
+
+  /** True while frames wait on a failing store and the socket is paused: no pongs are read meanwhile. */
+  get holding(): boolean {
+    return this.#busy !== undefined
+  }
+
+  #pauseSocket(on: boolean): void {
+    const ws = this.ws as unknown as { pause?: () => void; resume?: () => void }
+    try {
+      if (on) ws.pause?.()
+      else {
+        ws.resume?.()
+        // Pongs went unread while paused: start the dead-link clock afresh.
+        this.lastPongAt = Date.now()
+      }
+    } catch {
+      /* closing */
     }
   }
 

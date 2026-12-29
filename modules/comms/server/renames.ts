@@ -14,7 +14,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import type { Comms } from './comms.js'
-import { watchInstruction } from './hooks.js'
+import { listenInstruction } from './hooks.js'
+import { listenerInstalled } from './waker.js'
 import { cliPath } from './session.js'
 import { watchStatus } from './watchState.js'
 import type { LocalIdentity } from './identity.js'
@@ -90,7 +91,7 @@ export const followRename = async (
     local.bindSession(p.sessionId, joined)
     lines.push(existed ? `joined role ${role} as ${joined}` : `created role ${role} (it did not exist) and joined as ${joined}`)
     // Joining mid-session must say how to listen in the same turn, as cortex-role join does.
-    if (watchStatus(dir, joined).kind !== 'live') lines.push(`Do this now: ${watchInstruction(cliPath())}`)
+    if (watchStatus(dir, joined).kind !== 'live') lines.push(listenerInstalled() ? listenInstruction(cliPath()) : `Do this now: ${listenInstruction(cliPath())}`)
   }
   return { lines }
 }

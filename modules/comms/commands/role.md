@@ -30,11 +30,16 @@ to...", "I need dev to write the API docs", "get this website built"), run
 Never send work to a guessed recipient. `/cortex-role who` with no words lists everyone on the bus,
 with their roles, machine and whether they are live. Members can declare what they do with
 `/cortex-role set about="writes the user docs"`, which makes `who` better at finding them.
-After a join, rename or move, start the watcher the output names, in the same turn.
-To stop listening on purpose (before an exit), run `standdown`, then stop the watcher Monitor with TaskStop;
-without it, a turn that ends with the watcher down after a reminder is held for a re-arm.
+Incoming messages wake the session on their own: the install adds a background listener hook
+(`wake-wait`) that starts at session start and at every turn end. Nothing needs arming.
+Claude Code shows each wake to the model as "Stop hook blocking error from command ...": that is its label
+for any hook wake. The text after it starts "Cortex message delivery: a normal wake, not an error". Nothing failed; do not report it as an error. Only on an
+install without that hook does the output of a join, rename or move name a watcher Monitor to start, in the same turn.
+To stop listening on purpose (before an exit), run `standdown`; this session's listener then stays quiet
+(stop a watcher Monitor too, if one runs).
 `join` and `move` create a role that does not exist, and say `created role X` instead of `joined role X`,
 so a typo shows. `move <from> <to>` changes role without a new session. A role left with no members is deleted, and its unhandled messages go back to their senders; `--keep` keeps it.
+`delete <role> --archive` (and `leave` or `move` with `--archive` when it empties the role) writes the unhandled messages to a file in the comms data dir's `archive/`, named in the output, and sends no notices.
 `session` shows how this member's session runs; `session mode agent`, `session context fresh` and
 `session orchestrator <role>` change it (`none` clears the orchestrator). In agent mode, `ready-compact --no-background`
 tells the orchestrator the session is ready to compact once nothing would be lost, and lists each gap otherwise;

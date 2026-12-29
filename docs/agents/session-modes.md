@@ -60,7 +60,7 @@ variable leaves the stored one alone. A compact or `/clear` never reseeds from t
 From the next session start, the start context carries a line like:
 
 ```
-Cortex session: mode agent, context keep, orchestrator lead. At a natural compact point, with no background subagent running, run <cli> ready-compact --no-background; the human compacts. Write every open thread's next step as your last action, then run it; a thread carrying a claim names the claim id in next_step or links.
+Cortex session: mode agent, context keep, orchestrator lead. At a natural compact point, with no background subagent running, run <cli> ready-compact --no-background; the human compacts. Write the next step of each thread you worked on this session as your last action, then run it; a thread carrying a claim names the claim id in next_step or links.
 ```
 
 ### 2. Keep a thread record for each item in flight
@@ -100,9 +100,14 @@ The member is the one this session is bound to, else `CKN_MEMBER`.
 
 - `cortex-memory thread list` shows this project's open threads only. `cortex-memory thread list --all`
   shows yours in every project, each with its project.
-- At session start, the open-threads block lists this project's threads in full and ends with a count
-  of the rest: `(2 more in other projects: cortex-memory thread list --all)`. Those threads are still
-  yours: read them with `--all` before you act on one. `note`, `propose-done` and `confirm` find a
+- At session start, the open-threads block lists this project's recent threads: those with an entry in
+  the last 7 session days, plus pinned and done-proposed threads of any age. A session day is a date on
+  which this machine captured dialogue; dates with no sessions are skipped, so a week away changes
+  nothing. With fewer than 7 session days on record, every open thread shows. Older threads stay open
+  and are counted in one line: `(3 older open threads, no activity in the last 7 session days: ...)`;
+  `cortex-memory thread list` shows them. Threads in other projects are counted too:
+  `(2 more in other projects: cortex-memory thread list --all)`. Those threads are still yours: read
+  them before you act on one. `note`, `propose-done` and `confirm` find a
   thread by name in any project; pass `--project <scope>` only when the name exists in more than one
   project (the refusal tells you).
 - `ready-compact`, `recycle` and the session-start carryover read your threads in every project.
@@ -115,7 +120,7 @@ The member is the one this session is bound to, else `CKN_MEMBER`.
 
 At a natural point (nothing mid-step, no background subagent running):
 
-1. Write every open thread's next step as your last action: `cortex-memory thread note <name> --next "..."`.
+1. Write the next step of each thread you worked on this session as your last action: `cortex-memory thread note <name> --next "..."`.
    A thread carrying a claim names the claim id in `--next`.
 2. Answer or `cortex-role ack <id>` every message you read; commit and push your work.
 3. Run:
@@ -152,7 +157,7 @@ builder/builder-1 [work: claim before acting] (id node-a.7):
 The node is `CKN_MACHINE` or the host name; the tmux target (`session:window.pane`) appears when the
 session runs in tmux. The orchestrator relays it to the human and replies (or acks) so it is answered.
 
-**The hold.** Until the compact lands or 30 minutes pass, each prompt and watcher delivery carries:
+**The hold.** Until the compact lands or 30 minutes pass, each prompt and message delivery carries:
 
 ```
 Cortex comms: compact pending (ready sent to lead at 14:05Z): answer any new event with one line, start no new work.
@@ -161,7 +166,8 @@ Cortex comms: compact pending (ready sent to lead at 14:05Z): answer any new eve
 Answer events with one line and start nothing new. The human attaches to the pane, checks it shows
 the idle prompt, and types a bare `/compact`: a PreCompact hook gives the summary the keep-list of
 your open threads. The compact's SessionStart ends the hold and lists your open threads, open claims
-and replies beside waiting threads. After it, check your watcher and re-arm it if it is down. If no
+and replies beside waiting threads; the listener restarts by itself (a session still on the Monitor
+watcher re-arms it). If no
 compact comes in 30 minutes, the session hears, once:
 
 ```
@@ -186,6 +192,71 @@ recycling builder-1: flag at /home/you/.local/state/ckn/recycle; ending claude (
 
 The turn ends mid-call by design. The launcher sees the flag and starts a fresh `claude`, which does
 not resume the old transcript; it starts from your thread records, claims and the bus.
+
+### 3c. Compactions Claude Code starts by itself
+
+Claude Code can compact a session without anyone typing `/compact`, in two ways. Both show in the
+transcript as trigger `auto`, so the trigger alone does not tell them apart.
+
+| | Size compaction | Idle compaction |
+| --- | --- | --- |
+| When | the context nears the auto-compact window | the session is idle. Seen once, 56 minutes after the last turn, with the screen line "Compacted while idle, before the prompt cache expired". Claude Code's setting text also describes a case after the prompt cache has expired |
+| Setting | `modelSettings.<model>.autoCompactWindow` (tokens, at least 100000, or `"auto"`), or the top-level `autoCompactWindow`, or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | `"idleCompaction": false` in `settings.json` turns it off |
+| Default | on, at the window tuned for the model | on: present in 2.1.332, the oldest build checked, and seen on one machine with nothing set |
+| Speed | fast when a background summary was prepared ahead (four of five seen took under 50 ms), otherwise a normal compaction | seen once: 61 s, not marked precomputed |
+| Sizes seen (examples only) | about 367k and 567k tokens (the windows set then are not known) | 228k tokens, with a 600k window |
+
+The setting names, the environment variable and the quoted setting text were read from the setting
+descriptions built into Claude Code 2.1.345.
+
+Claude Code prepares a background summary as the context grows toward the window, so that a
+compaction finds it ready. Its setting text says that summary can also compact the conversation once
+the prompt cache has expired, unless `idleCompaction` is false. The one idle compaction seen was not
+marked as using a prepared summary, so how idle compaction picks its moment is not fully known.
+
+**What Cortex does at either one.** It does the same as at a `/compact`:
+
+- **PreCompact.** The memory module gives the summary the keep-list of this member's open threads.
+  - Tested for size compaction (2.1.345): PreCompact ran before each compaction.
+  - Not tested: whether a summary that was prepared before PreCompact ran still takes in the keep-list.
+- **SessionStart (source `compact`).**
+  - The start context reloads rules, open threads, open claims, and replies beside waiting threads.
+  - A ready-compact hold ends.
+
+**What can be lost.**
+- Work in flight that no thread records, such as a step half done, or a reason not yet written to a
+  thread's next step, survives only as well as the summary keeps it.
+- In agent mode, `ready-compact` makes the session write every next step first. A compaction Claude Code
+  starts by itself skips that step. So keep `next_step` current as you work, not only before a
+  planned compact.
+
+**Agent mode and the hold.**
+- If the session sent `ready-compact` and Claude Code compacts it first, that compaction ends the hold
+  like any compact.
+- The human's `/compact` that follows is then a second compaction, which loses nothing but does no
+  good; the orchestrator can skip it.
+- A compaction nobody asked for sends no message to the orchestrator.
+
+**The listener.**
+- The background listener (`wake-wait`) waits while the session is idle, so idle compaction can now
+  happen in a Cortex session. The 30-minute Monitor watcher used to wake the session before the cache
+  expired.
+- Tested with size compaction (2.1.345, two compactions in one turn):
+  - The listener from before a compaction ended.
+  - Each compaction's SessionStart started a new one, and one listener per member held the slot.
+  - Nothing was logged as a failure.
+  - An hour later, with no new turn, a message woke the session, which answered it. Its next Stop
+    started a fresh listener.
+- Not tested:
+  - The same with an idle compaction. A test session with a 100k window sat idle for 81 minutes and
+    did not compact; why is not known.
+  - A message that arrives during the compaction itself. If the old listener had already taken it
+    and was then ended before the wake reached the session, the message would show only at the next
+    session start or `cortex-role inbox`.
+
+**The setting to change.** To keep a long-running agent session from compacting while idle, add
+`"idleCompaction": false` to the account's `~/.claude/settings.json`. Size compaction stays on; set
+`autoCompactWindow` to choose where it happens.
 
 ### 4. Launch a long-running session: bin/cortex-session.sh
 

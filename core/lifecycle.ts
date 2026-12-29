@@ -16,6 +16,7 @@
 
 import path from 'node:path'
 import { pathToFile } from './paths.js'
+import { runnableFile } from './prebuilt.mjs'
 import { discover, type Rejected } from './discover.js'
 import { resolve } from './resolve.js'
 import { checkCompat, CORE_VERSION, CONTRACT_VERSION } from './compat.js'
@@ -63,6 +64,9 @@ export type LifecycleOptions = {
    */
   hostModules?: string[]
 }
+
+/** A module's file as an import URL: its prebuilt JavaScript under the prebuilt hook (core/prebuilt.mjs). */
+const moduleFile = (dir: string, file: string): string => pathToFile(runnableFile(path.join(dir, file)))
 
 export class Lifecycle {
   #opts: LifecycleOptions
@@ -188,7 +192,7 @@ export class Lifecycle {
         // A handler the module marked outsideHost still runs here, with its ctx and without start().
         for (const sub of manifest.subscribes.filter((x) => x.outsideHost)) {
           try {
-            const handlerMod = await import(pathToFile(path.join(dir, sub.handler)))
+            const handlerMod = await import(moduleFile(dir, sub.handler))
             const fn = handlerMod.default ?? handlerMod.handler
             if (typeof fn === 'function') this.#opts.events.subscribe(sub.event, manifest.name, (payload) => fn(payload, ctx), sub.order)
           } catch (err) {
@@ -202,7 +206,7 @@ export class Lifecycle {
         const impl = await this.#import(dir, manifest)
 
         for (const sub of manifest.subscribes) {
-          const handlerMod = await import(pathToFile(path.join(dir, sub.handler)))
+          const handlerMod = await import(moduleFile(dir, sub.handler))
           const fn = handlerMod.default ?? handlerMod.handler
           if (typeof fn !== 'function') {
             throw new Error(`subscription handler "${sub.handler}" exports no callable default`)
@@ -267,7 +271,7 @@ export class Lifecycle {
   }
 
   async #import(dir: string, manifest: Manifest): Promise<CortexModule> {
-    const entry = pathToFile(path.join(dir, 'server', 'index.ts'))
+    const entry = moduleFile(dir, path.join('server', 'index.ts'))
     const mod = await import(entry)
     const impl = (mod.default ?? mod) as CortexModule
     if (impl.start && typeof impl.start !== 'function') {

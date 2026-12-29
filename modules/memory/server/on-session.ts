@@ -41,9 +41,12 @@ import { writeCountFile } from './countFile.js'
 import { drive, describeDrive, type DriveReport } from './drive.js'
 import { buildSessionContext } from './sessionContext.js'
 import { SESSION_START_SHARE_BYTES, clipToBytes } from '../../../core/aggregate.js'
-import { recordSurfacing } from './surfacing.js'
+import { forgetStartShown, recordSurfacing, rememberShown, sweepStaleStartShown } from './surfacing.js'
+import { appendRecallLog } from './recallLog.js'
 import { activeSubjects, loadPrivacy, renderActiveSubjects, scopeOfCwd } from './constraints.js'
-import { renderThreads } from './thread.js'
+import { RECENT_SESSION_DAYS, renderThreads } from './thread.js'
+import { contextStorePath } from './context/hooks.js'
+import { ContextStore } from './context/store.js'
 import { indexSubjects } from './subjects.js'
 import { buildRestore } from './restore.js'
 
@@ -154,6 +157,27 @@ export const restoreBlock = (ctx: ModuleCtx, p: SessionPayload): string => {
 }
 
 /**
+ * Start of the oldest of this machine's newest RECENT_SESSION_DAYS session days (Corey, 15 Dec 2026:
+ * "7 days of sessions could span 2 weeks of dates"). Undefined, so every thread shows, when fewer
+ * days are on record or the dialogue store is absent or unreadable: missing data never hides a thread.
+ */
+export const threadWindowStart = (ctx: Pick<ModuleCtx, 'dataDir' | 'log'>, machine?: string, now = Date.now()): number | undefined => {
+  const file = contextStorePath(ctx.dataDir)
+  if (!fs.existsSync(file)) return undefined
+  let store: ContextStore | undefined
+  try {
+    store = new ContextStore(file)
+    const days = store.sessionDays(machine ?? machineId(), RECENT_SESSION_DAYS, now)
+    return days.length < RECENT_SESSION_DAYS ? undefined : new Date(`${days.at(-1)}T00:00:00`).getTime()
+  } catch (err) {
+    ctx.log(`thread window skipped, every thread shown: ${err instanceof Error ? err.message : String(err)}`)
+    return undefined
+  } finally {
+    store?.close()
+  }
+}
+
+/**
  * The member's open threads (thread.ts), done-proposed included until the owner confirms. The
  * member is the one comms bound this session to at its own SessionStart (it runs first), else
  * CKN_MEMBER.
@@ -168,7 +192,7 @@ export const threadsBlock = async (ctx: ModuleCtx, p: SessionPayload, env: NodeJ
     }
     member ??= env.CKN_MEMBER?.trim() || undefined
     if (!member) return ''
-    return renderThreads(new MemoryStore(ctx.db!), member, p.cwd ? scopeOfCwd(p.cwd) : undefined)
+    return renderThreads(new MemoryStore(ctx.db!), member, p.cwd ? scopeOfCwd(p.cwd) : undefined, threadWindowStart(ctx))
   } catch (err) {
     ctx.log(`open threads skipped: ${err instanceof Error ? err.message : String(err)}`)
     return ''
@@ -206,6 +230,8 @@ export const onSessionStart = async (payload: unknown, ctx?: ModuleCtx) => {
   // invisible, because a memory written last session and not yet ingested is
   // indistinguishable from one that was never written.
   ingestGuarded(payload, ctx, START_BUDGET_MS)
+  const stale = sweepStaleStartShown(ctx.dataDir, Date.now())
+  if (stale) ctx.log(`removed ${stale} start-shown file(s) from sessions that never ended`)
   if (!injectsInto()) return undefined
 
   try {
@@ -239,7 +265,25 @@ export const onSessionStart = async (payload: unknown, ctx?: ModuleCtx) => {
     // the budget were never in front of anyone, and recording them would inflate
     // usage for memories nobody saw — and warm them against decay for losing.
     if (built.included.length) {
-      recordSurfacing(new MemoryStore(ctx.db), built.included, sessionId, Date.now())
+      const now = Date.now()
+      recordSurfacing(new MemoryStore(ctx.db), built.included, sessionId, now)
+      rememberShown(ctx.dataDir, sessionId, { at: now, memories: built.shown }, 'start')
+      appendRecallLog(ctx.dataDir, {
+        at: now,
+        ...(sessionId ? { session: sessionId } : {}),
+        event: 'start',
+        via: 'session-start',
+        terms: 0,
+        expanded: 0,
+        hits: [],
+        shown: built.included,
+        trimmed: [],
+        suppressed: [],
+        belowMinSim: 0,
+        droppedForSize: built.droppedForBudget,
+        droppedByFloor: 0,
+        constraints: [],
+      })
     }
     if (built.updateNotes.length) new MemoryStore(ctx.db).markUpdateNotesShown(built.updateNotes)
 
@@ -268,6 +312,8 @@ export const onSessionStart = async (payload: unknown, ctx?: ModuleCtx) => {
  */
 export const onSessionEnd = (payload: unknown, ctx?: ModuleCtx) => {
   if (!ctx?.db) return undefined
+  const sessionId = ((payload ?? {}) as SessionPayload).session_id
+  if (sessionId) forgetStartShown(ctx.dataDir, sessionId)
   if (underTest()) return ingestGuarded(payload, ctx, END_BUDGET_MS, 'session-end')
   try {
     const repo = path.resolve(import.meta.dirname, '..', '..', '..')

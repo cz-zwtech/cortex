@@ -40,6 +40,9 @@ import {
   recencyBonus,
   takeRelevant,
   usageBonus,
+  wastePenalty,
+  wasteRatio,
+  type DecayInput,
   type Candidate,
   type Cut,
   type Weights,
@@ -48,6 +51,7 @@ import { type Estimator } from './reconcile.js'
 import { clearsFloor, queryMatch, queryTerms } from './relevance.js'
 import { MIN_TERM_LENGTH, runSeed, type Seed, type SeedResult } from './seed.js'
 import type { Resolved } from './subjects.js'
+import { edgeHistory, useHistories, useHistoryCache, usedAt, type UseHistory } from './surfacing.js'
 import type { MemoryStore } from './store.js'
 import type { Memory } from './types.js'
 
@@ -73,6 +77,14 @@ export type RecallOptions = {
    * on recency). Unset for the CLI, which is asked on purpose; set by the hooks.
    */
   minSimilarity?: number
+  /** minSimilarity without the half-bar path (relevance.ts clearsFloor). Prompt time only. */
+  strictFloor?: boolean
+  /**
+   * Keep a hit only if its similarity is at least this fraction of the best
+   * similarity among the hits that cleared minSimilarity, so a strong first hit
+   * does not carry weak followers in. Prompt time only.
+   */
+  relativeSimilarity?: number
   /** Role words in the query, resolved to the memories stating who holds the role (subjects.ts). */
   resolved?: Resolved
   /** What the seed searches, when it differs from the query relevance is judged on (the expanded second pass). */
@@ -112,8 +124,8 @@ export type Explanation = {
   retired?: boolean
   /** Another row of the same name and scope is newer, and recall shows that one instead. */
   shownAs?: string
-  /** Why the cut dropped it: under the minimum similarity, under the relevance floor, or past k. */
-  cutBy?: 'minSim' | 'floor' | 'k'
+  /** Why the cut dropped it: under the minimum similarity, under the relative similarity, under the relevance floor, or past k. */
+  cutBy?: 'minSim' | 'relativeSim' | 'floor' | 'k'
   returned: boolean
 }
 
@@ -123,43 +135,25 @@ export type RecallResult = {
   corpusEmpty: boolean
   seed: Pick<SeedResult, 'via' | 'degradedFrom' | 'truncated'>
   traversal: Omit<ExpandReport, 'reached'> & { reached: number }
-  cut: Omit<Cut, 'hits'> & { belowMinSim: number }
+  cut: Omit<Cut, 'hits'> & { belowMinSim: number; belowRelativeSim: number }
   explain?: Explanation
 }
 
-/**
- * How often this memory has been surfaced, and when it last was.
- *
- * Read from `surfaced_in` observed edges, which is the same event log decay
- * consults — deliberately, so the two cannot drift into disagreeing about the
- * same history. Counted ONCE: frequency feeds the usage bonus, recency feeds
- * decay, and neither reads the other's half. That separation is the V1
- * double-count fix, enforced here at the point the data is read rather than
- * only inside the scorer.
- */
 // Usage is what replies USED, not what was shown: counting every injection made a
-// memory shown once rank higher and be shown again (surfacing.ts).
-const surfacing = (store: MemoryStore, id: string): { count: number; lastAt?: number } => {
-  let count = 0
-  let lastAt: number | undefined
-  for (const e of store.observedEdges(id)) {
-    if (e.rel !== 'used_in') continue
-    count += e.count
-    lastAt = lastAt === undefined ? e.lastAt : Math.max(lastAt, e.lastAt)
-  }
-  return { count, lastAt }
-}
-
-const toCandidate = (
+// memory shown once rank higher and be shown again (surfacing.ts). Coldness is
+// time since it was last SHOWN, so a memory shown often and never quoted is not
+// as cold as one never shown.
+export const toCandidate = (
   memory: Memory,
   query: string,
   opts: RecallOptions,
   via: 'seed' | 'edge',
   hops: number,
   relation: string | undefined,
+  uses: UseHistory = useHistories(opts.store, [memory.id]).get(memory.id)!,
 ): Candidate => {
   const w = opts.weights ?? INHERITED_WEIGHTS
-  const { count, lastAt } = surfacing(opts.store, memory.id)
+  const history = edgeHistory(opts.store, memory.id)
 
   // QUERY RELEVANCE, NOT SAMENESS. The calibrated estimator answers a symmetric
   // question between two comparable documents; this is asymmetric and the texts
@@ -190,20 +184,19 @@ const toCandidate = (
   })
   const sim = match?.score ?? null
 
-  const decay = decayPenalty(
-    {
-      pinned: memory.pinned,
-      protected: memory.protected,
-      isThread: memory.shape === 'thread',
-      lastSurfacedAt: lastAt,
-      authoredAt: memory.authoredAt,
-      ingestedAt: memory.ingestedAt,
-      // A real field, never a regex over prose — V1 recovers this with
-      // /^\s*(ALWAYS|NEVER)\b/ against the body.
-      isStandingDirective: memory.shape === 'feedback',
-    },
-    opts.asOf,
-  )
+  const decayInput: DecayInput = {
+    pinned: memory.pinned,
+    protected: memory.protected,
+    isThread: memory.shape === 'thread',
+    actedOnAt: history.lastEditedAt,
+    lastSurfacedAt: history.lastShownAt,
+    authoredAt: memory.authoredAt,
+    ingestedAt: memory.ingestedAt,
+    // A real field, never a regex over prose: V1 recovers this with
+    // /^\s*(ALWAYS|NEVER)\b/ against the body.
+    isStandingDirective: memory.shape === 'feedback',
+  }
+  const decay = decayPenalty(decayInput, opts.asOf)
 
   return {
     memory,
@@ -213,7 +206,7 @@ const toCandidate = (
       via,
       hops,
       relation,
-      usageBonus: usageBonus(count),
+      usageBonus: usageBonus(usedAt(uses.events), opts.asOf),
       edgeBonus: via === 'edge' ? relationStrength(relation) : 0,
       recencyBonus: recencyBonus(memory.authoredAt, opts.asOf, w.recencyHalfLifeMs),
       // SCOPE IS AN ADDITIVE PRIOR, NEVER A FILTER — an out-of-scope memory
@@ -235,6 +228,7 @@ const toCandidate = (
       scopeBonus: opts.scope && memory.scope === opts.scope ? 1 : 0,
       pinBonus: memory.pinned ? 1 : 0,
       decayPenalty: decay.penalty,
+      wastePenalty: wastePenalty({ ...decayInput, isRule: uses.isRule }, wasteRatio(uses.events, uses.gradedAt, uses.gradedSince, opts.asOf), opts.asOf),
       hopPenalty: hops,
     },
   }
@@ -257,8 +251,15 @@ const showable = (store: MemoryStore, memories: Memory[], others: Memory[] = [])
   return memories.filter((m) => m.retiredAt === undefined && !newerCandidate(store, m, candidates))
 }
 
-const passes = (s: Candidate['signals'], min: number): boolean =>
-  !!s.matched && clearsFloor({ score: s.similarity ?? 0, matched: s.matched.terms, inHead: s.matched.inHead, topical: s.matched.topical }, min)
+const passes = (s: Candidate['signals'], min: number, strict?: boolean): boolean =>
+  !!s.matched && clearsFloor({ score: s.similarity ?? 0, matched: s.matched.terms, inHead: s.matched.inHead, topical: s.matched.topical }, min, { strict })
+
+/** The hits within `fraction` of the best similarity among them; all of them when no fraction is given. */
+export const withinRelative = <T extends { signals: Candidate['signals'] }>(hits: T[], fraction: number | undefined): T[] => {
+  if (fraction === undefined) return hits
+  const top = Math.max(0, ...hits.map((h) => h.signals.similarity ?? 0))
+  return hits.filter((h) => (h.signals.similarity ?? 0) >= top * fraction)
+}
 
 export const recall = (query: string, opts: RecallOptions): RecallResult => {
   // Rare terms carry the meaning: "globex" in 40 memories says more than
@@ -291,7 +292,14 @@ export const recall = (query: string, opts: RecallOptions): RecallResult => {
   // Rank the seeds first: the traversal's stopping threshold has to come from
   // something, and until a hop has happened the seeds are all the evidence there
   // is.
-  const seedCandidates = seeded.memories.map((m) => toCandidate(m, query, o, 'seed', 0, undefined))
+  const histories = useHistoryCache(o.store)
+  const seedHistories = histories(seeded.memories)
+  const seedCandidates = seeded.memories.map((m) => toCandidate(m, query, o, 'seed', 0, undefined, seedHistories.get(m.id)))
+  const edgeCandidates = (reached: ExpandReport['reached']): Candidate[] => {
+    const kept = shown(reached)
+    const h = histories(kept.map((r) => r.memory))
+    return kept.map((r) => toCandidate(r.memory, query, o, 'edge', r.hops, r.relation, h.get(r.memory.id)))
+  }
   const kthOf = (cands: Candidate[]): number | undefined => {
     const ranked = rankCandidates(cands, { weights: o.weights, asOf: o.asOf })
     // AFTER collapse: collapse removes candidates, so the surviving k-th is
@@ -314,16 +322,10 @@ export const recall = (query: string, opts: RecallOptions): RecallResult => {
     // The threshold tightens from what each depth actually returned — the
     // strongest evidence for stopping is the evidence just produced.
     onDepth: (reached) =>
-      kthOf([
-        ...seedCandidates,
-        ...shown(reached).map((r) => toCandidate(r.memory, query, o, 'edge', r.hops, r.relation)),
-      ]),
+      kthOf([...seedCandidates, ...edgeCandidates(reached)]),
   })
 
-  const all = [
-    ...seedCandidates,
-    ...shown(walked.reached).map((r) => toCandidate(r.memory, query, o, 'edge', r.hops, r.relation)),
-  ]
+  const all = [...seedCandidates, ...edgeCandidates(walked.reached)]
 
   const ranked = rankCandidates(all, { weights: o.weights, asOf: o.asOf })
 
@@ -337,13 +339,15 @@ export const recall = (query: string, opts: RecallOptions): RecallResult => {
   const byId = new Map(ranked.map((r) => [r.memory.id, r]))
   const collapsedSurvivors = collapsed.map((c) => byId.get(c.memory.id)!).filter(Boolean)
   const min = o.minSimilarity
-  const relevant = (r: Candidate) => passes(r.signals, min!)
-  const survivors = min === undefined ? collapsedSurvivors : collapsedSurvivors.filter(relevant)
-  const belowMinSim = collapsedSurvivors.length - survivors.length
+  const relevant = (r: Candidate) => passes(r.signals, min!, o.strictFloor)
+  const aboveMin = min === undefined ? collapsedSurvivors : collapsedSurvivors.filter(relevant)
+  const belowMinSim = collapsedSurvivors.length - aboveMin.length
+  const survivors = withinRelative(aboveMin, o.relativeSimilarity)
+  const belowRelativeSim = aboveMin.length - survivors.length
 
   const cut = takeRelevant(survivors, k, { relevanceFraction: o.relevanceFraction })
 
-  const explain = o.explain ? explainOne(o.explain, { query, o, seedK, seeded: seeded.memories, all, ranked, collapsed, survivors, hits: cut.hits }) : undefined
+  const explain = o.explain ? explainOne(o.explain, { query, o, seedK, seeded: seeded.memories, all, ranked, collapsed, aboveMin, survivors, hits: cut.hits }) : undefined
 
   return {
     ...(explain ? { explain } : {}),
@@ -361,6 +365,7 @@ export const recall = (query: string, opts: RecallOptions): RecallResult => {
       droppedByK: cut.droppedByK,
       floorApplied: cut.floorApplied,
       belowMinSim,
+      belowRelativeSim,
     },
   }
 }
@@ -375,6 +380,7 @@ const explainOne = (
     all: Candidate[]
     ranked: { memory: Memory; score: number }[]
     collapsed: CollapsedHit[]
+    aboveMin: { memory: Memory }[]
     survivors: { memory: Memory; score: number }[]
     hits: { memory: Memory }[]
   },
@@ -407,7 +413,8 @@ const explainOne = (
     ...(holder ? { collapsedInto: holder.memory.id } : {}),
     ...(m.retiredAt !== undefined ? { retired: true } : {}),
     ...(newer ? { shownAs: newer } : {}),
-    ...(!survived && !holder && x.o.minSimilarity !== undefined && !passes(cand.signals, x.o.minSimilarity) ? { cutBy: 'minSim' as const } : {}),
+    ...(!survived && !holder && x.o.minSimilarity !== undefined && !passes(cand.signals, x.o.minSimilarity, x.o.strictFloor) ? { cutBy: 'minSim' as const } : {}),
+    ...(!survived && x.aboveMin.some((s) => s.memory.id === m.id) ? { cutBy: 'relativeSim' as const } : {}),
     ...(survived && !returned ? { cutBy: (asRanked[at]?.score ?? 0) < best * (x.o.relevanceFraction ?? DEFAULT_RELEVANCE_FRACTION) ? ('floor' as const) : ('k' as const) } : {}),
     returned,
   }

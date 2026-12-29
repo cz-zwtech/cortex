@@ -20,12 +20,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Rule, RuleFields } from './rules.js'
 import { createHash } from 'node:crypto'
+import { EVENT_RELS } from './types.js'
 import type {
   Memory,
   Hub,
   DeclaredEdge,
   ObservedEdge,
   DerivedEdge,
+  UseEvent,
   Shape,
   Authorship,
   HubKind,
@@ -52,6 +54,37 @@ export type UpsertOutcome = {
 }
 
 const bool = (n: number) => n === 1
+
+const isEventRel = (rel: string): rel is UseEvent['rel'] => (EVENT_RELS as readonly string[]).includes(rel)
+
+/**
+ * Event times for an edge that predates `use_events`, which kept only a count and
+ * its first and last times. The real times are lost, so `count` events are spread
+ * evenly from first_at to last_at: count, first and last stay exact, and the
+ * spacing between is an approximation. A single event sits at last_at.
+ */
+export const spreadEvents = (count: number, firstAt: number, lastAt: number): number[] =>
+  count <= 1 ? [lastAt] : Array.from({ length: count }, (_, i) => Math.round(firstAt + ((lastAt - firstAt) * i) / (count - 1)))
+
+const USE_EVENTS_BACKFILLED = 'use_events_backfilled'
+const GRADED_SESSIONS_SINCE = 'graded_sessions_since'
+
+/** Once per database, in one write transaction, so two hooks opening it together cannot both backfill. */
+const backfillUseEvents = (db: Database.Database): void => {
+  db.transaction(() => {
+    if (db.prepare('SELECT 1 FROM meta WHERE key = ?').get(USE_EVENTS_BACKFILLED)) return
+    const edges = db
+      .prepare(
+        `SELECT src, dst, rel, count, first_at, last_at FROM observed_edges e
+         WHERE rel IN (${EVENT_RELS.map(() => '?').join(',')})
+           AND NOT EXISTS (SELECT 1 FROM use_events u WHERE u.memory = e.src AND u.session = e.dst AND u.rel = e.rel)`,
+      )
+      .all(...EVENT_RELS) as { src: string; dst: string; rel: string; count: number; first_at: number; last_at: number }[]
+    const put = db.prepare("INSERT INTO use_events (memory, session, rel, at, source) VALUES (?,?,?,?,'backfill')")
+    for (const e of edges) for (const at of spreadEvents(e.count, e.first_at, e.last_at)) put.run(e.src, e.dst, e.rel, at)
+    db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(USE_EVENTS_BACKFILLED, String(edges.length))
+  }).immediate()
+}
 const num = (b: boolean) => (b ? 1 : 0)
 
 export const hashContent = (name: string, description: string, content: string): string =>
@@ -73,6 +106,10 @@ export class MemoryStore {
     if (!cols.has('retired_by')) db.exec('ALTER TABLE memories ADD COLUMN retired_by TEXT')
     if (!cols.has('superseded_by')) db.exec('ALTER TABLE memories ADD COLUMN superseded_by TEXT')
     if (!cols.has('retire_why')) db.exec('ALTER TABLE memories ADD COLUMN retire_why TEXT')
+    const eventCols = new Set((db.prepare('PRAGMA table_info(use_events)').all() as { name: string }[]).map((c) => c.name))
+    if (!eventCols.has('source')) db.exec("ALTER TABLE use_events ADD COLUMN source TEXT NOT NULL DEFAULT 'observed'")
+    backfillUseEvents(db)
+    db.prepare('INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)').run(GRADED_SESSIONS_SINCE, String(Date.now()))
   }
 
   // ── subjects: people and titles memories state (entities.ts) ──────────────
@@ -337,6 +374,8 @@ export class MemoryStore {
     const deleted = this.delete(id)
     if (deleted) {
       this.#db.prepare('DELETE FROM observed_edges WHERE src = ? OR dst = ?').run(id, id)
+      this.#db.prepare('DELETE FROM use_events WHERE memory = ? OR session = ?').run(id, id)
+      this.#db.prepare('DELETE FROM graded_sessions WHERE session = ?').run(id)
     }
     return deleted
   }
@@ -382,7 +421,7 @@ export class MemoryStore {
    * body), then recency. Extracted text (session checkpoints) is not a memory
    * anyone wrote and is never a candidate.
    */
-  searchTerms(terms: string[], limit: number): Memory[] {
+  searchTerms(terms: string[], limit: number, frequencies?: Map<string, number>): Memory[] {
     if (!terms.length) return []
     const likes = terms.map((t) => `%${t.replace(/[%_\\]/g, (c) => `\\${c}`)}%`)
     const where = likes.map(() => "(name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')").join(' OR ')
@@ -397,7 +436,7 @@ export class MemoryStore {
       .all(...likes.flatMap((l) => [l, l, l]), ...likes.map((l) => l.replace(/-/g, '_').replace(/ /g, '-'))) as Record<string, unknown>[]
 
     const n = Math.max(1, this.count())
-    const idf = new Map(terms.map((t) => [t, Math.log(1 + n / (1 + this.documentFrequency(t)))]))
+    const idf = new Map(terms.map((t) => [t, Math.log(1 + n / (1 + (frequencies?.get(t) ?? this.documentFrequency(t))))]))
     const scored = rows.map((r) => {
       const m = this.#toMemory(r)
       const name = m.name.toLowerCase()
@@ -534,16 +573,51 @@ export class MemoryStore {
     return this.#db.prepare('SELECT * FROM declared_edges WHERE dst = ?').all(dst) as DeclaredEdge[]
   }
 
-  /** Record an observation. Repeats increment rather than duplicating. */
+  /** Record an observation. Repeats increment the edge; showings and uses are also kept one row each. */
   observe(src: string, dst: string, rel: ObservedEdge['rel'], at = Date.now()): void {
-    this.#db
-      .prepare(
-        `INSERT INTO observed_edges (src, dst, rel, count, first_at, last_at)
-         VALUES (?,?,?,1,?,?)
-         ON CONFLICT(src, dst, rel) DO UPDATE SET
-           count = count + 1, last_at = excluded.last_at`,
-      )
-      .run(src, dst, rel, at, at)
+    this.#db.transaction(() => {
+      this.#db
+        .prepare(
+          `INSERT INTO observed_edges (src, dst, rel, count, first_at, last_at)
+           VALUES (?,?,?,1,?,?)
+           ON CONFLICT(src, dst, rel) DO UPDATE SET
+             count = count + 1, last_at = excluded.last_at`,
+        )
+        .run(src, dst, rel, at, at)
+      if (isEventRel(rel)) this.#db.prepare('INSERT INTO use_events (memory, session, rel, at) VALUES (?,?,?,?)').run(src, dst, rel, at)
+    }).immediate()
+  }
+
+  /** A Stop graded this session's showings at `at`; only a later time moves it. */
+  markGraded(session: string, at: number): void {
+    this.#db.transaction(() => {
+      this.#db
+        .prepare('INSERT INTO graded_sessions (session, at) VALUES (?, ?) ON CONFLICT(session) DO UPDATE SET at = MAX(at, excluded.at)')
+        .run(session, at)
+    }).immediate()
+  }
+
+  /** The last grading time of each of these sessions that a Stop has graded. */
+  gradedAt(sessions: string[]): Map<string, number> {
+    if (!sessions.length) return new Map()
+    const rows = this.#db
+      .prepare(`SELECT session, at FROM graded_sessions WHERE session IN (${sessions.map(() => '?').join(',')})`)
+      .all(...sessions) as { session: string; at: number }[]
+    return new Map(rows.map((r) => [r.session, r.at]))
+  }
+
+  /** When graded_sessions began recording; -Infinity on a database applySchema never opened. */
+  gradedSessionsSince(): number {
+    const row = this.#db.prepare<[string], { value: string }>('SELECT value FROM meta WHERE key = ?').get(GRADED_SESSIONS_SINCE)
+    return row ? Number(row.value) : -Infinity
+  }
+
+  /** Every showing and use of these memories, oldest first: one indexed query for a whole candidate set. */
+  useEvents(memoryIds: string[]): UseEvent[] {
+    if (!memoryIds.length) return []
+    return this.#db
+      .prepare(`SELECT memory, session, rel, at, source FROM use_events WHERE memory IN (${memoryIds.map(() => '?').join(',')}) ORDER BY memory, at`)
+      .all(...memoryIds) as UseEvent[]
   }
 
   /** Edges INTO a hub (a session): which memories it showed, used or wrote, newest first. */
@@ -865,6 +939,13 @@ export class MemoryStore {
       .get(link, `%/${link}.md`)
   }
 
+  /** Which of these memories are rules, in one query. */
+  rulesAmong(ids: string[]): Set<string> {
+    if (!ids.length) return new Set()
+    const rows = this.#db.prepare(`SELECT id FROM rules WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids) as { id: string }[]
+    return new Set(rows.map((r) => r.id))
+  }
+
   /** Whether a memory is a rule, retired or not. */
   hasRule(id: string): boolean {
     return !!this.#db.prepare('SELECT 1 FROM rules WHERE id = ?').get(id)
@@ -1024,6 +1105,20 @@ export class MemoryStore {
       .prepare<[string], { value: string }>('SELECT value FROM meta WHERE key = ?')
       .get('redaction_epoch')
     return row ? Number(row.value) : 0
+  }
+
+  /** The journal stamp (Journal.stamp) at the last full boot reconciliation, if any. */
+  reconciledJournalStamp(): string | undefined {
+    return this.#db.prepare<[string], { value: string }>('SELECT value FROM meta WHERE key = ?').get('reconciled_journal_stamp')?.value
+  }
+
+  setReconciledJournalStamp(stamp: string): void {
+    this.#db
+      .prepare(
+        `INSERT INTO meta (key, value) VALUES ('reconciled_journal_stamp', ?)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+      )
+      .run(stamp)
   }
 
   setAppliedRedactionEpoch(epoch: number): void {

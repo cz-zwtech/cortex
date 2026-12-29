@@ -1,6 +1,6 @@
 {
   "name": "cortex-core",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "engines": { "node": ">=20.11" },
   "private": true,
   "type": "module",
@@ -11,7 +11,8 @@
     "start": "tsx core/index.ts",
     "test": "tsx bin/cortex-test.ts",
     "typecheck": "tsc --noEmit",
-    "test:core": "tsx --test test/*.test.ts"
+    "test:core": "tsx --test test/*.test.ts",
+    "test:budget": "CKN_BUDGET_TESTS=1 tsx --test test/hookBudget.test.ts"
   },
   "dependencies": {
     "better-sqlite3": "^12.10.0",

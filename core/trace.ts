@@ -74,12 +74,27 @@ export type TraceEntry = {
   tool?: string
   /** Subscriber failures, by module. Empty is the normal case. */
   failures?: string[]
+  /**
+   * 'start' marks the line written before any module runs. A run the harness kills never writes its end
+   * line, so a start with no end of the same nonce is the only evidence of the kill.
+   */
+  phase?: 'start'
+  /** Why the run did nothing: the hook cap held every slot (core/hookSlots.ts). */
+  skipped?: string
+  /** How long the run waited for a hook slot before it started. */
+  waitedMs?: number
+  /** How the hook launcher ran this hook: 'prebuilt', or 'tsx: <why the build was not used>' (core/prebuilt.mjs). */
+  runner?: string
 }
+
+/** The line written before any module runs: no counts yet, since nothing has run. */
+export type TraceStart = Pick<TraceEntry, 'event' | 'at' | 'nonce' | 'session'> & { phase: 'start' }
 
 export const traceFile = (): string => path.join(stateDir(), 'hook-trace.ndjson')
 
 /** Keep the file bounded. A diagnostic that fills a disk is a liability. */
-const MAX_BYTES = 512 * 1024
+// 1 MiB since runs write a start line too (8 Dec 2026): the same number of runs fits as before.
+const MAX_BYTES = 1024 * 1024
 
 export const traceEnabled = (): boolean =>
   (process.env.CORTEX_TRACE ?? '').toLowerCase() !== 'off'
@@ -91,7 +106,7 @@ export const traceEnabled = (): boolean =>
  * standing rule is that nothing here can break the user's session, and a
  * diagnostic that can crash the thing it observes is worse than no diagnostic.
  */
-export const trace = (entry: TraceEntry): void => {
+export const trace = (entry: TraceEntry | TraceStart): void => {
   if (!traceEnabled()) return
   try {
     const file = traceFile()
@@ -142,8 +157,16 @@ export const readTrace = (): TraceEntry[] => {
 export const traceSummary = (): Record<string, { count: number; last: string }> => {
   const out: Record<string, { count: number; last: string }> = {}
   for (const e of readTrace()) {
+    if (e.phase === 'start') continue
     const cur = out[e.event]
     out[e.event] = { count: (cur?.count ?? 0) + 1, last: e.at }
   }
   return out
+}
+
+/** Runs that started and never wrote their end line: killed by the harness timeout, or still running if young. */
+export const unfinishedRuns = (minAgeMs = 60_000, now = Date.now()): TraceEntry[] => {
+  const entries = readTrace()
+  const ended = new Set(entries.filter((e) => e.phase !== 'start' && e.nonce).map((e) => e.nonce))
+  return entries.filter((e) => e.phase === 'start' && e.nonce && !ended.has(e.nonce) && now - Date.parse(e.at) >= minAgeMs)
 }

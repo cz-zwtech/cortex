@@ -18,3 +18,6 @@ Conventions:
 | Doc | Use it for |
 | --- | --- |
 | [session-modes.md](session-modes.md) | long-running agent sessions: agent mode, an orchestrator, compact and recycle hand-offs, thread records, the launcher |
+| [telegram.md](telegram.md) | the telegram module: setup, and how routed and unrouted operator messages are handled |
+| [mesh-health.md](mesh-health.md) | checking that a node has been stable: `cortex-mesh health`, what each line means, what to do about each reason |
+| [documents.md](documents.md) | where an install's documents live (a doc home, as a standing rule) and how an orchestrator brings agents' documents to the human |

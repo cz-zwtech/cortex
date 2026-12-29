@@ -31,6 +31,8 @@ export type HookEntry = {
   type: 'command'
   command: string
   timeout?: number
+  /** Runs in the background and wakes Claude when it exits 2 (Claude Code hooks reference). */
+  asyncRewake?: boolean
   /** Our ownership marker. Its presence is what makes an entry ours to touch. */
   _marker?: string
 }
@@ -46,8 +48,14 @@ export type Settings = {
   [key: string]: unknown
 }
 
-/** The dispatcher command, from any checkout: `<tsx> <repo>/bin/cortex-hook.ts <Event>`, either path shell-quoted. */
-const DISPATCHER = /^(?:'[^']*'|\S+) (?:'[^']*\/bin\/cortex-hook\.ts'|\S*\/bin\/cortex-hook\.ts) [A-Za-z]+$/
+/**
+ * The dispatcher command, from any checkout: `<tsx> <repo>/bin/cortex-hook.ts <Event>`, or
+ * `node <repo>/bin/cortex-hook.mjs <Event>` with a prebuilt hook; either path shell-quoted.
+ */
+const DISPATCHER = /^(?:'[^']*'|\S+) (?:'[^']*\/bin\/cortex-hook\.(?:ts|mjs)'|\S*\/bin\/cortex-hook\.(?:ts|mjs)) [A-Za-z]+$/
+
+/** Whether a command, or a settings file's text, names the dispatcher in either form. */
+export const namesDispatcher = (text: string): boolean => /\/bin\/cortex-hook\.(?:ts|mjs)\b/.test(text)
 
 export const isCortexHook = (h: HookEntry): boolean => h._marker === CORTEX_MARKER || DISPATCHER.test(h.command ?? '')
 
@@ -56,10 +64,17 @@ const withoutOurs = (groups: HookMatcher[]): HookMatcher[] =>
     .map((group) => ({ ...group, hooks: group.hooks.filter((h) => !isCortexHook(h)) }))
     .filter((group) => group.hooks.length > 0)
 
-/** Cortex hooks beyond one per event: what an install will remove. */
+/** The background listener entry (comms' `wake-wait`): ours, and the one Cortex entry that is not the dispatcher. */
+export const isWakeHook = (h: HookEntry): boolean => isCortexHook(h) && h.asyncRewake === true
+
+/** Whether the background listener is installed: then no session is told to arm a watcher Monitor. */
+export const hasWakeHook = (settings: Settings): boolean =>
+  Object.values(settings.hooks ?? {}).some((groups) => groups.some((g) => g.hooks.some(isWakeHook)))
+
+/** Dispatcher hooks beyond one per event: what an install will remove. The listener entry is not one. */
 export const duplicateHooks = (settings: Settings): number =>
   Object.values(settings.hooks ?? {}).reduce((sum, groups) => {
-    const ours = groups.flatMap((g) => g.hooks).filter(isCortexHook).length
+    const ours = groups.flatMap((g) => g.hooks).filter((h) => isCortexHook(h) && !isWakeHook(h)).length
     return sum + Math.max(0, ours - 1)
   }, 0)
 
@@ -115,6 +130,8 @@ export const registerHooks = (
   events: readonly string[],
   command: (event: string) => string,
   timeout: number,
+  /** More Cortex entries for an event, beside the dispatcher (the background listener). */
+  extra: (event: string) => HookEntry[] = () => [],
 ): Settings => {
   const next: Settings = { ...settings, hooks: { ...(settings.hooks ?? {}) } }
 
@@ -128,6 +145,7 @@ export const registerHooks = (
         matcher: '*',
         hooks: [
           { type: 'command', command: command(event), timeout, _marker: CORTEX_MARKER },
+          ...extra(event).map((h) => ({ ...h, _marker: CORTEX_MARKER })),
         ],
       },
     ]

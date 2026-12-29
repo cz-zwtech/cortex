@@ -10,7 +10,9 @@
  *
  * WHAT IT WRITES, so nobody has to read the source to find out:
  *   <config>/settings.json   — one hook per lifecycle event, all pointing at
- *                              bin/cortex-hook.ts, marked `cortex:managed`
+ *                              bin/cortex-hook.ts (bin/cortex-hook.mjs under
+ *                              node when the prebuilt hook built), marked `cortex:managed`
+ *   <checkout>/dist/           the prebuilt hook (core/build.ts), never under test
  *   <config>/commands/*.md   — one file per command contributed by an installed
  *                              module, plus core's own `cortex-status`
  *
@@ -39,15 +41,17 @@ import {
   uninstallStatusline,
 } from '../core/harness.js'
 import { backupMemory } from '../core/backup.js'
+import { buildPrebuilt } from '../core/build.js'
 import { parseManifest } from '../core/manifest.js'
 import { unmetRequires } from '../core/resolve.js'
 import { checkInstallLocation, humanUsers } from '../core/installLocation.js'
 import { dataRoot, modulesDir, claudeConfigDir, meshDir, runScript, stateDir, underTest } from '../core/paths.js'
 import { ensureNodeId, hookedSettings, serviceOpts, SERVICE_MODULES } from '../core/serviceInstall.js'
+import { installModeFile, userInstallRefusal, writeInstallMode } from '../core/installMode.js'
 import { exitOnHelp } from '../core/help.js'
 import { removedModules, setRemoved } from '../core/modulePrefs.js'
 
-const USAGE = `usage: cortex-install [install|uninstall] [--single-user] [--no-mesh-start]
+const USAGE = `usage: cortex-install [install|uninstall] [--single-user] [--no-mesh-start] [--as-user]
        [--service [--alias a] [--port n] [--peer host:port] [--role r] [--with m1,m2]]
        [--gateway --domain d [--alias a] [--port n]]
   install (the default) writes Cortex's hooks, commands and status line into the harness config
@@ -86,6 +90,7 @@ if (mode === 'uninstall') {
   console.log(`  settings:  ${path.join(claudeDir, 'settings.json')} — cortex hooks removed`)
   console.log(`  commands:  ${removed.length + (statusRemoved ? 1 : 0)} removed`)
   console.log(`  statusline: ${lineRemoved ? 'removed' : 'not ours, left as is'}`)
+  fs.rmSync(installModeFile(stateDir()), { force: true })
   console.log(`\nOnly entries carrying the cortex:managed marker were touched.`)
   process.exit(0)
 }
@@ -250,6 +255,8 @@ if (process.argv.includes('--gateway')) {
   const key = ensureDomainKey(gwDir, domain)
   const cfgFile = path.join(gwDir, 'gateway.json')
   if (!fs.existsSync(cfgFile)) fs.writeFileSync(cfgFile, JSON.stringify({ domain, peers: [] }, null, 2) + '\n', { mode: 0o640 })
+  // The updater reruns this install with these values, never the user install.
+  writeInstallMode(stateDir(), { mode: 'gateway', domain, alias, port })
   console.log('cortex install --gateway')
   console.log(`  backup:      ${backup.file}`)
   console.log(`  modules:     comms (with the mesh), gateway${linked.length ? ` (linked ${linked.join(', ')})` : ' (already linked)'}; no memory, no sessions`)
@@ -302,6 +309,8 @@ if (process.argv.includes('--service')) {
     role = spawnSync(path.join(repoRoot, 'node_modules', '.bin', 'tsx'), [path.join(repoRoot, 'bin', 'cortex-role.ts'), 'join', r, '--create', '--as', `${r}-1`], { encoding: 'utf-8' })
     if (role.status !== 0) break
   }
+  if (role.status === 0)
+    writeInstallMode(stateDir(), { mode: 'service', alias: opts.alias, port: opts.port, peer: opts.peer, role: opts.role, with: opts.modules.filter((m) => !SERVICE_MODULES.includes(m)) })
   console.log('cortex install --service')
   console.log(`  backup:      ${backup.file}`)
   console.log(`  modules:     ${opts.modules.join(', ')}${linked.length ? ` (linked ${linked.join(', ')})` : ' (already linked)'}; no memory`)
@@ -325,7 +334,25 @@ if (process.argv.includes('--service')) {
   process.exit(role.status === 0 ? 0 : 1)
 }
 
+// A gateway or service account reinstalls in its own mode: the plain install would link every module
+// and write hooks into an account that must have none. Checked here, so an older updater cannot do it either.
+if (!process.argv.includes('--as-user')) {
+  const refusal = userInstallRefusal({ stateDir: stateDir(), meshDir: meshDir(), dataRoot: dataRoot(), hooked: !!hookedSettings(claudeDir) })
+  if (refusal) {
+    console.error(`cortex install: refused, ${refusal}`)
+    process.exit(1)
+  }
+}
 const modulesInstalled = await installBundledModules()
+writeInstallMode(stateDir(), { mode: 'user' })
+// Before the hooks: installHooks writes the node command only for a build that matches the sources.
+// A test must not write into the checkout it runs from.
+const prebuilt = underTest()
+  ? 'not built under test'
+  : await buildPrebuilt(repoRoot).then(
+      (r) => `built in ${r.ms} ms, hooks run under node`,
+      (err) => `not built, hooks run through tsx (${err instanceof Error ? err.message : String(err)})`,
+    )
 const hooks = await installHooks(paths)
 const status = await installStatusCommand(paths)
 const cmds = await syncCommands(paths)
@@ -344,6 +371,7 @@ console.log(
 )
 console.log(`  settings:   ${hooks.settingsFile}`)
 console.log(`  hooks:      ${hooks.events.length} event(s) — ${hooks.events.join(', ')}`)
+console.log(`  prebuilt:   ${prebuilt}`)
 if (hooks.duplicatesRemoved) console.log(`  hooks:      removed ${hooks.duplicatesRemoved} duplicate Cortex hook(s)`)
 console.log(`  commands:   ${[status, ...(rename ? [rename] : []), ...cmds.installed].length} installed`)
 console.log(`  on PATH:    ${[...shims.written, ...shims.kept.map((n) => `${n} (not ours, left alone)`)].join(', ') || 'unchanged'}`)

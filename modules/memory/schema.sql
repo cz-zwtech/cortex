@@ -180,6 +180,26 @@ CREATE TABLE IF NOT EXISTS observed_edges (
   PRIMARY KEY (src, dst, rel)
 );
 
+-- Each showing (`surfaced_in`) and use (`used_in`) as its own row. The observed
+-- edge keeps only a count and two times, and usage weighs every use by its own
+-- age (rank.ts usageBonus), so the events are kept as well. Created on an
+-- existing database at open; store.ts backfills it once from the edges.
+CREATE TABLE IF NOT EXISTS use_events (
+  memory     TEXT NOT NULL,
+  session    TEXT NOT NULL,
+  rel        TEXT NOT NULL,      -- surfaced_in | used_in
+  at         INTEGER NOT NULL,
+  source     TEXT NOT NULL DEFAULT 'observed'  -- observed | backfill (spread from an older edge's count)
+);
+CREATE INDEX IF NOT EXISTS idx_use_events_memory ON use_events(memory, at);
+
+-- When each session's latest Stop graded its showings. A showing after it is
+-- pending, not unused, so waste leaves it out (rank.ts wasteRatio).
+CREATE TABLE IF NOT EXISTS graded_sessions (
+  session    TEXT PRIMARY KEY,
+  at         INTEGER NOT NULL
+);
+
 -- DERIVED: computed by a pass. Recomputed, never rebuilt from a source. The
 -- score is a real number here rather than a `weight` column meaning three
 -- different things depending on the relation.

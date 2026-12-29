@@ -8,7 +8,7 @@ import { after, test } from 'node:test'
 import { isolatedEnv } from '../../../test/isolatedEnv.js'
 import { captureFile } from '../server/context/capture.js'
 import { contextWindows, heatNow, HEAT_HALF_LIFE_MS, renderWindows, usedIn, wantsDepth } from '../server/context/depth.js'
-import { ContextStore } from '../server/context/store.js'
+import { ContextStore, MAX_SEARCH_TERMS } from '../server/context/store.js'
 
 const REPO = path.resolve(import.meta.dirname, '..', '..', '..')
 const dirs: string[] = []
@@ -101,4 +101,28 @@ test('end to end: a why prompt gets the dialogue behind the answer, and a reply 
   store.close()
 
   assert.doesNotMatch(hook('UserPromptSubmit', { session_id: 'live', prompt: 'show me the queue config file please' }).stdout, /earlier dialogue/, 'no depth for a plain ask')
+
+
+  // A pasted page before the question: the dialogue search reads the capped query, not every word.
+  const filler = Array.from({ length: 2_000 }, (_, i) => `zqx${i}`).join(' ')
+  const long = hook('UserPromptSubmit', { session_id: 'long', prompt: `${filler}\n\nwhy did we choose the log over RabbitMQ for the queue?` })
+  assert.equal(long.status, 0)
+  assert.match(long.stdout, /ordering per key matters more/)
+  const after = new ContextStore(path.join(env.CKN_STATE_DIR!, 'data', 'memory', 'context.sqlite'))
+  const longPull = after.db.prepare("SELECT query FROM pulls WHERE session = 'long'").get() as { query: string }
+  after.close()
+  assert.doesNotMatch(longPull.query, /zqx/, 'the pasted words never reach the dialogue search')
+})
+
+test('a dialogue search ORs at most MAX_SEARCH_TERMS distinct words', () => {
+  const root = tmp()
+  const store = new ContextStore(path.join(root, 'c.sqlite'))
+  const file = path.join(root, 's.jsonl')
+  transcript(file, path.join(root, 'memory'))
+  captureFile(store, { path: file, session: 's' }, 'node-a', { memoryDirs: [] })
+  const filler = Array.from({ length: MAX_SEARCH_TERMS }, (_, i) => `zqx${i}`)
+  assert.ok(store.search(['rabbitmq', ...filler].join(' ')).length > 0, 'within the cap')
+  assert.equal(store.search([...filler, 'rabbitmq'].join(' ')).length, 0, 'past the cap')
+  assert.ok(store.search([...filler.map(() => 'zqx0'), 'rabbitmq'].join(' ')).length > 0, 'a repeated word counts once')
+  store.close()
 })

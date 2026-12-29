@@ -103,6 +103,17 @@ cortex-mesh peers add 10.0.0.12:3021
 If `~/.local/bin` is not on your `PATH`, run the same commands from the checkout as
 `npx tsx bin/cortex-mesh.ts ...`.
 
+### Checking a node
+
+`cortex-mesh health` answers "has this node been stable?" from evidence already on the machine. It is read-only:
+
+```bash
+cortex-mesh health              # the last 24 hours
+cortex-mesh health --since 7d   # or an ISO time
+```
+
+It shows the Cortex commit and branch, daemon exits and restarts (from the systemd user journal, when there is one), lock errors in the journal and in Cortex's log files, and the live and down links. It ends with `health: ok`, or `health: attention (...)` naming each reason. A busy-database error that the daemon survived still counts as a lock error; the exit count tells it apart from a crash. For the full recipe, your agent reads [docs/agents/mesh-health.md](docs/agents/mesh-health.md).
+
 ## A gateway node
 
 A gateway is the only path between your Cortex and another organisation's. It runs comms and the

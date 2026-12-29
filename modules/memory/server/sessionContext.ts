@@ -30,18 +30,22 @@
  */
 
 import { collapse, type Candidate as CollapseCandidate } from './collapse.js'
-import { renderBlocks, renderRuleLine } from './inject.js'
+import { renderBlocks, renderMemory, renderRuleLine } from './inject.js'
 import {
   INHERITED_WEIGHTS,
   decayPenalty,
   rankCandidates,
   recencyBonus,
   usageBonus,
+  wastePenalty,
+  wasteRatio,
+  type DecayInput,
   type Candidate,
   type Weights,
 } from './rank.js'
 import { newerCandidate } from './recall.js'
 import type { MemoryStore } from './store.js'
+import { edgeHistory, useHistories, usedAt, type Shown, type UseHistory } from './surfacing.js'
 import { isThreadRecord } from './thread.js'
 import type { Estimator } from './reconcile.js'
 import type { Memory } from './types.js'
@@ -78,33 +82,29 @@ export type SessionContext = {
   corpusEmpty: boolean
   /** Unrelated same-file updates said in the text: the caller marks them shown. */
   updateNotes: { memoryId: string; at: number }[]
+  /** Each included memory as it was shown, for Stop to grade. */
+  shown: Shown['memories']
 }
 
-const toCandidate = (
+export const toCandidate = (
   memory: Memory,
   opts: SessionContextOptions,
   w: Weights,
+  uses: UseHistory = useHistories(opts.store, [memory.id]).get(memory.id)!,
 ): Candidate => {
-  let surfaces = 0
-  let lastSurfacedAt: number | undefined
-  for (const e of opts.store.observedEdges(memory.id)) {
-    if (e.rel !== 'surfaced_in') continue
-    surfaces += e.count
-    lastSurfacedAt = lastSurfacedAt === undefined ? e.lastAt : Math.max(lastSurfacedAt, e.lastAt)
-  }
+  const history = edgeHistory(opts.store, memory.id)
 
-  const decay = decayPenalty(
-    {
-      pinned: memory.pinned,
-      protected: memory.protected,
-      isThread: memory.shape === 'thread',
-      lastSurfacedAt,
-      authoredAt: memory.authoredAt,
-      ingestedAt: memory.ingestedAt,
-      isStandingDirective: memory.shape === 'feedback',
-    },
-    opts.asOf,
-  )
+  const decayInput: DecayInput = {
+    pinned: memory.pinned,
+    protected: memory.protected,
+    isThread: memory.shape === 'thread',
+    actedOnAt: history.lastEditedAt,
+    lastSurfacedAt: history.lastShownAt,
+    authoredAt: memory.authoredAt,
+    ingestedAt: memory.ingestedAt,
+    isStandingDirective: memory.shape === 'feedback',
+  }
+  const decay = decayPenalty(decayInput, opts.asOf)
 
   return {
     memory,
@@ -116,12 +116,13 @@ const toCandidate = (
       similarity: undefined,
       via: 'seed',
       hops: 0,
-      usageBonus: usageBonus(surfaces),
+      usageBonus: usageBonus(usedAt(uses.events), opts.asOf),
       edgeBonus: 0,
       recencyBonus: recencyBonus(memory.authoredAt, opts.asOf, w.recencyHalfLifeMs),
       scopeBonus: opts.scope && memory.scope === opts.scope ? 1 : 0,
       pinBonus: memory.pinned ? 1 : 0,
       decayPenalty: decay.penalty,
+      wastePenalty: wastePenalty({ ...decayInput, isRule: uses.isRule }, wasteRatio(uses.events, uses.gradedAt, uses.gradedSince, opts.asOf), opts.asOf),
       hopPenalty: 0,
     },
   }
@@ -143,17 +144,20 @@ export const renderStanding = (rules: Memory[], budgetBytes: number) => {
   }
   const kept: string[] = []
   const included: string[] = []
+  const shown: Shown['memories'] = []
   let bytes = 0
   rules.forEach((m, i) => {
     const size = Buffer.byteLength(lines[i]!, 'utf-8') + 1
     if (bytes + size > budgetBytes) return
     kept.push(lines[i]!)
     included.push(m.id)
+    shown.push({ id: m.id, name: m.name, text: lines[i]! })
     bytes += size
   })
   return {
     text: kept.length ? `${STANDING_HEADING}\n${STANDING_NOTE}\n\n${kept.join('\n')}` : '',
     included,
+    shown,
     dropped: rules.length - kept.length,
     bytes,
   }
@@ -177,7 +181,7 @@ export const buildSessionContext = (opts: SessionContextOptions): SessionContext
   const limit = opts.candidateLimit ?? DEFAULT_CANDIDATE_LIMIT
 
   if (opts.store.count() === 0) {
-    return { text: '', included: [], droppedForBudget: 0, standingDropped: 0, bytes: 0, corpusEmpty: true, updateNotes: [] }
+    return { text: '', included: [], droppedForBudget: 0, standingDropped: 0, bytes: 0, corpusEmpty: true, updateNotes: [], shown: [] }
   }
 
   // Scope is a PRIOR and not a filter here either: candidates are drawn across
@@ -213,8 +217,9 @@ export const buildSessionContext = (opts: SessionContextOptions): SessionContext
   const pooled = new Set(pool.keys())
   for (const m of [...pool.values()]) if (newerCandidate(opts.store, m, pooled)) pool.delete(m.id)
 
+  const histories = useHistories(opts.store, [...pool.keys()])
   const ranked = rankCandidates(
-    [...pool.values()].map((m) => toCandidate(m, opts, w)),
+    [...pool.values()].map((m) => toCandidate(m, opts, w, histories.get(m.id))),
     { weights: w, asOf: opts.asOf },
   )
 
@@ -232,6 +237,12 @@ export const buildSessionContext = (opts: SessionContextOptions): SessionContext
     '## Cortex — memories for this session',
   )
 
+  const byId = new Map(collapsed.map((c) => [c.memory.id, c.memory]))
+  const rankedShown = out.included.map((id) => {
+    const m = byId.get(id)!
+    return { id, name: m.name, text: renderMemory(m) }
+  })
+
   const notes = opts.store.pendingUpdateNotes().filter((n) => !opts.scope || n.scope === opts.scope || n.scope === 'user')
   const notesText = renderUpdateNotes(notes)
 
@@ -243,5 +254,6 @@ export const buildSessionContext = (opts: SessionContextOptions): SessionContext
     bytes: ruled.bytes + out.bytes + Buffer.byteLength(notesText, 'utf-8'),
     corpusEmpty: false,
     updateNotes: notes.slice(0, UPDATE_NOTES_SHOWN).map((n) => ({ memoryId: n.memoryId, at: n.at })),
+    shown: [...ruled.shown, ...rankedShown],
   }
 }

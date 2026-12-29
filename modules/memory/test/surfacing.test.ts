@@ -61,15 +61,15 @@ test('IT MAKES THE USAGE WEIGHT NON-INERT — it was always zero before', () => 
   // contributed nothing to any ranking, ever.
   const s = store()
   add(s, 'a')
-  assert.equal(usageBonus(0), 0, 'the state it was permanently stuck in')
+  assert.equal(usageBonus([], NOW), 0, 'the state it was permanently stuck in')
 
   for (const sess of ['s1', 's2', 's3']) recordSurfacing(s, ['a'], sess, NOW)
-  const count = s
-    .observedEdges('a')
+  const shown = s
+    .useEvents(['a'])
     .filter((e) => e.rel === 'surfaced_in')
-    .reduce((n, e) => n + e.count, 0)
-  assert.ok(count >= 3)
-  assert.ok(usageBonus(count) > 0, 'now it can actually contribute')
+    .map((e) => e.at)
+  assert.ok(shown.length >= 3)
+  assert.ok(usageBonus(shown, NOW) > 0, 'now it can actually contribute')
 })
 
 test('IT MAKES DECAY MEAN COLDNESS RATHER THAN AGE', () => {

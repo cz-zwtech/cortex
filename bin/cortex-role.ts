@@ -4,8 +4,10 @@
  *
  *   whoami                              my member name, roles, metadata, waiting count
  *   join <role> [--create] [--as <name>] [--meta k=v,k=v]
- *   leave <role>
- *   create <role> | delete <role>
+ *   leave <role> [--keep | --archive]
+ *   create <role> | delete <role> [--archive]
+ *                          --archive (delete, and leave or move when it empties the role): the role's
+ *                          unhandled messages go to a file in the comms data dir's archive/, no notices
  *   list | show <role>
  *   set k=v [k=v ...]                   declare my metadata (never a permission)
  *   send <to> <text...> [--notify] [--queue-anyway] [--body-file <path> | -] [--file <path>]...
@@ -16,8 +18,9 @@
  *   close-return <domain>:<role>        an external role may no longer reply to my role (until I write to it again)
  *   inbox [--all]
  *   claim <msg-id> | check <msg-id> | done <msg-id>
- *   move <from> <to> [--create] [--keep] change role, keep the name; an emptied role is deleted unless --keep
+ *   move <from> <to> [--create] [--keep | --archive] change role, keep the name; an emptied role is deleted unless --keep
  *   watch                               one line per new message, for a Monitor
+ *   wake-wait                           the background listener hook (asyncRewake): exits 2 on the next message
  *   standdown                           record a deliberate watcher stop (before exit), then stop the Monitor
  *   who [words...]                      no words: everyone on the bus; words: who should handle them
  *   who --mesh [--live] [--json]        every role on every node, with its address; --live: reachable with a live member
@@ -54,14 +57,18 @@ import { machineId } from '../core/machineId.js'
 import { MeshLog } from '../modules/comms/server/mesh/log.js'
 import { connects } from '../modules/comms/server/mesh/connect.js'
 import { isRunning } from '../modules/comms/server/mesh/control.js'
+import { daemonCheck, recentLogNote, type DaemonWatch } from '../modules/comms/server/mesh/daemonWatch.js'
 import { meshView } from '../modules/comms/server/mesh/view.js'
 import { localRoles } from '../modules/comms/server/meshBridge.js'
 import { heldOutbound, rolelessHoldNote } from '../modules/comms/server/mesh/router.js'
 import { meshRoleLine, meshRoles } from '../modules/comms/server/meshWho.js'
+import type { RoleEnd } from '../modules/comms/server/comms.js'
 import { metaFor, openComms } from '../modules/comms/server/session.js'
 import type { Metadata } from '../modules/comms/server/types.js'
 import {
   clearStandDown,
+  standDown,
+  STAND_DOWN_MS,
   recordStandDown,
   recordWatch,
   takeReminder,
@@ -69,7 +76,8 @@ import {
   WATCH_BEAT_MS,
   type WatchState,
 } from '../modules/comms/server/watchState.js'
-import { watchInstruction } from '../modules/comms/server/hooks.js'
+import { listenInstruction } from '../modules/comms/server/hooks.js'
+import { listenerInstalled } from '../modules/comms/server/waker.js'
 import { cliPath } from '../modules/comms/server/session.js'
 import { isVerbose, setVerbose } from '../modules/comms/server/verbose.js'
 import { clipBody, messageLine, messageTag } from '../modules/comms/server/session.js'
@@ -77,13 +85,15 @@ import { presence, resolve } from '../modules/comms/server/directory.js'
 import { exitOnHelp } from '../core/help.js'
 import { readSettings, setSetting, settingsLine, holdNote } from '../modules/comms/server/sessionMode.js'
 import { readyCompact, readyEnv, recycle, sigterm, threadsFromCli } from '../modules/comms/server/readiness.js'
+import { runWaker } from '../modules/comms/server/waker.js'
+import { WAKE_HOOK_TIMEOUT_S } from '../core/harness.js'
 
 // send and reply carry message text: only the arguments before it can ask for help.
 exitOnHelp(
   `usage: cortex-role <command>
   whoami | who [words...] | who --mesh [--live] [--json] | list | show <role> | inbox [--all] | watch | standdown
-  join <role> [--create] [--as <name>] [--meta k=v,k=v] | leave <role> | move <from> <to> [--create] [--keep]
-  create <role> | delete <role> | set k=v [k=v ...]
+  join <role> [--create] [--as <name>] [--meta k=v,k=v] | leave <role> [--keep | --archive]
+  move <from> <to> [--create] [--keep | --archive] | create <role> | delete <role> [--archive] | set k=v [k=v ...]
   send <to> <text...> [--notify] [--queue-anyway] [--body-file <path> | -] [--file <path>]...
   reply <msg-id> <text...> [--body-file <path> | -] | ack <msg-id> | close-return <domain>:<role>
   claim <msg-id> | check <msg-id> | done <msg-id> | debug [on|off]
@@ -94,6 +104,26 @@ exitOnHelp(
 )
 
 const args = process.argv.slice(2)
+
+/**
+ * wake-wait runs as an asyncRewake hook: exit 2 wakes the session, and anything but 0 or 2 may surface
+ * as a hook error (review, 10 Dec 2026). Every failure, from setup on, is logged and ends with exit 0.
+ */
+const hookQuiet = args[0] === 'wake-wait'
+const quietFail = (err: unknown): never => {
+  try {
+    const f = path.join(dataRoot(), 'comms', 'wake-wait.log')
+    fs.mkdirSync(path.dirname(f), { recursive: true })
+    fs.appendFileSync(f, `${new Date().toISOString()} ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`)
+  } catch {
+    /* nowhere to log: still a quiet end */
+  }
+  process.exit(0)
+}
+if (hookQuiet) {
+  process.on('uncaughtException', quietFail)
+  process.on('unhandledRejection', quietFail)
+}
 const flag = (name: string) => {
   const i = args.indexOf(name)
   if (i < 0) return undefined
@@ -108,6 +138,7 @@ const bool = (name: string) => {
   return true
 }
 const die = (msg: string, code = 1): never => {
+  if (hookQuiet) quietFail(new Error(msg))
   console.error(`cortex-role: ${msg}`)
   process.exit(code)
 }
@@ -139,6 +170,7 @@ const queueAnyway = bool('--queue-anyway')
 const create = bool('--create')
 const all = bool('--all')
 const keep = bool('--keep')
+const archive = bool('--archive')
 const force = bool('--force')
 const mesh = bool('--mesh')
 const liveOnly = bool('--live')
@@ -170,18 +202,18 @@ const readBody = (from: string[]): string => {
  */
 /** What leaving did to the role: an emptied role is deleted unless --keep. */
 /** The daemon log's last line, which says why a daemon that died stopped. */
-const lastLogLine = (dir: string): string => {
-  try {
-    const last = fs.readFileSync(path.join(dir, 'daemon.log'), 'utf-8').trimEnd().split('\n').pop()
-    return last ? `; daemon.log ends: ${last.slice(0, 200)}` : ''
-  } catch {
-    return ''
-  }
-}
 
-const endNote = (role: string, r: { deleted: boolean; returned: number }): string =>
+/** Where --archive writes a deleted role's unhandled messages. */
+const archiveDir = () => path.join(dataRoot(), 'comms', 'archive')
+
+const handledNote = (r: RoleEnd): string =>
+  r.archived
+    ? `${r.archived.count} unhandled message(s) archived to ${r.archived.file}, no notices sent`
+    : `${r.returned} unhandled message(s) returned to their senders`
+
+const endNote = (role: string, r: { deleted: boolean } & RoleEnd): string =>
   r.deleted
-    ? `; ${role} had no members left and was deleted${r.returned ? `, ${r.returned} unhandled message(s) returned to their senders` : ''}${rolelessNote()}`
+    ? `; ${role} had no members left and was deleted${r.returned || r.archived ? `, ${handledNote(r)}` : ''}${rolelessNote()}`
     : ''
 
 /** The last role here just went: say what that holds back, rather than let it wait unseen. */
@@ -206,7 +238,7 @@ const armHint = (name: string) => {
   const st = watchStatus(dir, name)
   if (st.kind === 'live') return
   takeReminder(dir, name, sessionId, st)
-  console.log(`Do this now: ${watchInstruction(cliPath())}`)
+  console.log(listenerInstalled() ? listenInstruction(cliPath()) : `Do this now: ${listenInstruction(cliPath())}`)
 }
 
 /** A role that does not exist is created by join, rename and move. Say which, so a typo shows. */
@@ -262,17 +294,19 @@ try {
       break
     }
     case 'leave': {
-      const role = rest[0] ?? die('usage: leave <role> [--keep]')
-      const r = await comms.leaveRole(role, me(), { keep })
+      const role = rest[0] ?? die('usage: leave <role> [--keep | --archive]')
+      if (keep && archive) die('leave: --keep keeps the role and its queue, so --archive does not apply')
+      const r = await comms.leaveRole(role, me(), { keep, ...(archive ? { archiveDir: archiveDir() } : {}) })
       console.log(`left role ${role}${endNote(role, r)}`)
       break
     }
     case 'move': {
       const [from, to] = rest
-      if (!from || !to) die('usage: move <from-role> <to-role> [--create] [--keep]')
+      if (!from || !to) die('usage: move <from-role> <to-role> [--create] [--keep | --archive]')
+      if (keep && archive) die('move: --keep keeps the role and its queue, so --archive does not apply')
       const name = me()
       const existed = await roleExists(to!)
-      const r = await comms.move(name, from!, to!, { create: true, keep })
+      const r = await comms.move(name, from!, to!, { create: true, keep, ...(archive ? { archiveDir: archiveDir() } : {}) })
       console.log(`${name} moved from ${from} to ${to}${existed ? '' : ` (created role ${to}: it did not exist)`}${endNote(from!, r)}`)
       armHint(name)
       if (r.claimsLeft.length) {
@@ -287,9 +321,9 @@ try {
       break
     }
     case 'delete': {
-      const role = rest[0] ?? die('usage: delete <role>')
-      const returned = await comms.deleteRole(role, asName ?? local.sessionMember(sessionId) ?? 'cli')
-      console.log(`role ${role} deleted; ${returned} unhandled message(s) returned to their senders`)
+      const role = rest[0] ?? die('usage: delete <role> [--archive]')
+      const r = await comms.deleteRole(role, asName ?? local.sessionMember(sessionId) ?? 'cli', archive ? { archiveDir: archiveDir() } : {})
+      console.log(`role ${role} deleted; ${handledNote(r)}`)
       break
     }
     case 'list': {
@@ -427,7 +461,7 @@ try {
       // A Bash subprocess cannot stop the session's Monitor, so this records the choice and the session stops it.
       const name = me()
       recordStandDown(path.join(dataRoot(), 'comms'), { member: name, ...(sessionId ? { sessionId } : {}), at: Date.now() })
-      console.log('stood down; stop your watcher Monitor now (TaskStop)')
+      console.log(listenerInstalled() ? "stood down; this session's listener goes quiet (stop a watcher Monitor too, if one runs)" : 'stood down; stop your watcher Monitor now (TaskStop)')
       break
     }
     case 'session': {
@@ -480,18 +514,17 @@ try {
       // A connected node whose daemon is down hears nothing from other nodes: say so, once per change,
       // rather than look idle (17 Nov: a powered-on machine's daemon stayed down for hours unseen).
       // First check after about 15 s: a session arms its watcher seconds after the hook spawned the daemon.
-      let lastDaemonCheck = Date.now() - 45_000
-      let daemonDown = false
+      // Down is said only after a second failed check (daemonWatch.ts): one check can land in a restart gap.
+      let nextDaemonCheck = Date.now() + 15_000
+      let daemon: DaemonWatch = { down: false }
       for (;;) {
-        if (Date.now() - lastDaemonCheck >= 60_000) {
-          lastDaemonCheck = Date.now()
-          const down = connects(meshDir()) && !isRunning(meshDir())
-          if (down !== daemonDown) {
-            console.log(down
-              ? `[comms] mesh daemon not running: messages from other nodes are not arriving. Run cortex-mesh start and report it${lastLogLine(meshDir())}`
-              : '[comms] mesh daemon running again: messages from other nodes arrive')
-            daemonDown = down
-          }
+        if (Date.now() >= nextDaemonCheck) {
+          const r = daemonCheck(daemon, connects(meshDir()) && !isRunning(meshDir()), Date.now())
+          daemon = r.next
+          nextDaemonCheck = Date.now() + (r.recheckInMs ?? 60_000)
+          if (r.say === 'down')
+            console.log(`[comms] mesh daemon not running: messages from other nodes are not arriving. Run cortex-mesh start and report it${recentLogNote(meshDir())}`)
+          if (r.say === 'up') console.log('[comms] mesh daemon running again: messages from other nodes arrive')
         }
         if (Date.now() - lastWatchBeat >= WATCH_BEAT_MS) {
           recordWatch(commsDir, { ...state, beatAt: Date.now() })
@@ -520,12 +553,52 @@ try {
         }
         if (Date.now() > deadline) {
           end('window')
-          console.log('[comms] watch window ended; re-arm now: watchers stay on while paused or idle')
+          console.log(
+            listenerInstalled()
+              ? '[comms] watch window ended; do not re-arm: the listener hook now wakes this session on each message'
+              : '[comms] watch window ended; re-arm now: watchers stay on while paused or idle',
+          )
           break
         }
         await new Promise((r) => setTimeout(r, 3_000))
       }
       break
+    }
+    case 'wake-wait': {
+      // Run by Claude Code as an asyncRewake hook (core/harness.ts wakeCommand), never by hand.
+      // Every way out other than a message or the deadline is exit 0: a quiet end, never an error line.
+      let hookSession: string | undefined
+      try {
+        if (!process.stdin.isTTY) hookSession = (JSON.parse(fs.readFileSync(0, 'utf-8')) as { session_id?: string }).session_id
+      } catch {
+        /* no hook input: fall back to the environment */
+      }
+      const sid = hookSession ?? sessionId
+      const name = asName ?? (sid ? local.sessionMember(sid) : undefined)
+      if (!name) process.exit(0)
+      const commsDir = path.join(dataRoot(), 'comms')
+      // A stand-down is this session going quiet on purpose before it exits; a later session listens again.
+      // One without a session id holds for its ten minutes only, or it would silence every later session.
+      const stoodDown = () => {
+        const sd = standDown(commsDir, name!)
+        return !!sd && (sd.sessionId ? sd.sessionId === sid : Date.now() - sd.at < STAND_DOWN_MS)
+      }
+      if (stoodDown()) process.exit(0)
+      if (standDown(commsDir, name!)) clearStandDown(commsDir, name!)
+      let stop = false
+      for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(sig, () => (stop = true))
+      const r = await runWaker({
+        dir: commsDir,
+        member: name!,
+        inbox: async () =>
+          (await comms.inbox(name!)).map((i) => ({ id: i.id, line: `[comms] ${messageLine(i).slice(2)}` })),
+        markSeen: (ids) => comms.markSeen(name!, ids),
+        beat: () => comms.beat(name!),
+        deadlineAt: Date.now() + (Number(process.env.CKN_WAKE_WINDOW_MS) || (WAKE_HOOK_TIMEOUT_S - 3600) * 1000),
+        stopped: () => stop || stoodDown(),
+      })
+      if (r.stderr) process.stderr.write(`${r.stderr}\n`)
+      process.exit(r.code)
     }
     default:
       die(`unknown command "${cmd}". See the header of bin/cortex-role.ts`, 2)

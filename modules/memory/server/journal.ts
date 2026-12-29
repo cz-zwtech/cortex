@@ -63,6 +63,7 @@
  * because conflating them is how a system ends up with three overlapping logs.
  */
 
+import { StringDecoder } from 'node:string_decoder'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -210,6 +211,25 @@ export type JournalRecord = MemoryRecord | TombstoneRecord | RedactionRecord | C
 export const hashContent = (content: string): string =>
   createHash('sha256').update(content, 'utf-8').digest('hex')
 
+function* linesOf(file: string, chunkBytes = 1 << 20): Generator<string> {
+  const fd = fs.openSync(file, 'r')
+  try {
+    const buf = Buffer.alloc(chunkBytes)
+    // A chunk can end inside a multi-byte character; the decoder holds it for the next chunk.
+    const utf8 = new StringDecoder('utf-8')
+    let rest = ''
+    for (let n; (n = fs.readSync(fd, buf, 0, chunkBytes, null)) > 0; ) {
+      const lines = (rest + utf8.write(buf.subarray(0, n))).split('\n')
+      rest = lines.pop()!
+      yield* lines
+    }
+    rest += utf8.end()
+    if (rest) yield rest
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
 const SEGMENT_RE = /^segment-(\d{6})\.ndjson$/
 const MANIFEST = 'redactions.ndjson'
 
@@ -309,11 +329,28 @@ export class Journal {
     // Recover position from disk rather than from a sidecar counter. A counter
     // is a second source of truth for something the log already knows, and it
     // is exactly what goes stale after a crash or a segment rewrite.
-    for (const r of this.read()) if (r.seq > this.#seq) this.#seq = r.seq
+    // Only the tails: reading every segment here cost each hook process a full pass over the
+    // journal (19 Dec 2026). Appends take the high water from the files again in any case.
+    this.#seq = this.#highWater()
     for (const r of this.redactions()) {
       if (r.seq > this.#seq) this.#seq = r.seq
       if (r.epoch > this.#epoch) this.#epoch = r.epoch
     }
+  }
+
+  /**
+   * Every journal file's identity: name, size, modification time and inode, for own segments, peer
+   * files and the redaction manifest. Any append, rewrite, restore or removal changes it.
+   */
+  stamp(): string {
+    const manifest = path.join(this.#dir, MANIFEST)
+    const files = [...this.segments(), ...this.#peerFiles(), ...(fs.existsSync(manifest) ? [manifest] : [])]
+    return JSON.stringify(
+      files.map((f) => {
+        const st = fs.statSync(f)
+        return [path.relative(this.#dir, f), st.size, st.mtimeMs, st.ino]
+      }),
+    )
   }
 
   /** Segment files in order. */
@@ -394,22 +431,23 @@ export class Journal {
   #tailSeq(file: string): number {
     if (!fs.existsSync(file)) return 0
     const size = fs.statSync(file).size
-    if (!size) return 0
-    const n = Math.min(size, 256 * 1024)
-    const buf = Buffer.alloc(n)
-    const fd = fs.openSync(file, 'r')
-    try {
-      fs.readSync(fd, buf, 0, n, size - n)
-    } finally {
-      fs.closeSync(fd)
-    }
-    const lines = buf.toString('utf-8').split('\n').filter((l) => l.trim())
-    for (let i = lines.length - 1; i >= 0; i--) {
+    // The window widens until it holds a whole record: one thread record can pass a megabyte.
+    for (let n = Math.min(size, 256 * 1024); n > 0; n = n === size ? 0 : Math.min(size, n * 4)) {
+      const buf = Buffer.alloc(n)
+      const fd = fs.openSync(file, 'r')
       try {
-        const r = JSON.parse(lines[i]!) as { seq?: number }
-        if (Number.isInteger(r.seq)) return r.seq!
-      } catch {
-        /* a torn tail or a cut first line: look further back */
+        fs.readSync(fd, buf, 0, n, size - n)
+      } finally {
+        fs.closeSync(fd)
+      }
+      const lines = buf.toString('utf-8').split('\n').filter((l) => l.trim())
+      for (let i = lines.length - 1; i >= 0; i--) {
+        try {
+          const r = JSON.parse(lines[i]!) as { seq?: number }
+          if (Number.isInteger(r.seq)) return r.seq!
+        } catch {
+          /* a torn tail or a cut first line: look further back */
+        }
       }
     }
     return 0
@@ -680,6 +718,24 @@ export class Journal {
           yield JSON.parse(line) as JournalRecord | GapLine
         } catch {
           continue // a torn tail: the record is fetched again, since the vector never moved past it
+        }
+      }
+    }
+  }
+
+  /**
+   * Records, own and adopted, whose line contains `text`, read in chunks so only matching lines
+   * are parsed and no file is held whole: for a rare lookup over a large journal.
+   */
+  *recordsContaining(text: string): Generator<JournalRecord> {
+    for (const file of [...this.segments(), ...this.#peerFiles()]) {
+      for (const line of linesOf(file)) {
+        if (!line.includes(text)) continue
+        try {
+          const r = JSON.parse(line) as JournalRecord | GapLine
+          if (r.kind !== 'gap') yield r
+        } catch {
+          continue // a torn tail, or damage `verify` reports
         }
       }
     }

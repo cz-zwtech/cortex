@@ -21,7 +21,7 @@ const recycleRig = async (context: 'keep' | 'fresh' = 'fresh') => {
       comms: r.comms, local: r.local, dir: r.dir, member: 'crew1', threads: r.source, cwd: tmp(), noBackground: true,
       reason: 'task done', sessionId: 's1', env, terminator: { find, kill: (pid) => void killed.push(pid) },
     })
-  return { ...r, go, killed, flag: recycleFlagPath(env) }
+  return { ...r, go, killed, flag: recycleFlagPath('crew1', env) }
 }
 
 test('refused under context keep, and nothing is touched', async () => {
@@ -69,12 +69,14 @@ test('on success: a stand-down, the flag with member and reason, and the termina
   assert.equal(out.ok, true, out.lines.join('\n'))
   assert.deepEqual(r.killed, [4242])
   assert.equal(fs.readFileSync(r.flag, 'utf-8'), 'member=crew1\nreason=task done\n')
-  assert.equal(path.relative(path.dirname(path.dirname(r.flag)), r.flag), path.join('ckn', 'recycle'))
+  assert.equal(path.relative(path.dirname(path.dirname(r.flag)), r.flag), path.join('ckn', 'recycle.crew1'))
   assert.equal(standDown(r.dir, 'crew1')?.sessionId, 's1')
 })
 
-test('the flag path falls back to ~/.local/state, and the claude ancestor is the nearest claude above', () => {
-  assert.equal(recycleFlagPath({ HOME: '/home/x' }), '/home/x/.local/state/ckn/recycle')
+test('the flag path is per member, falls back to ~/.local/state, and yields to the launcher\'s; the claude ancestor is the nearest claude above', () => {
+  assert.equal(recycleFlagPath('crew1', { HOME: '/home/x' }), '/home/x/.local/state/ckn/recycle.crew1')
+  assert.notEqual(recycleFlagPath('crew1', { HOME: '/home/x' }), recycleFlagPath('crew2', { HOME: '/home/x' }))
+  assert.equal(recycleFlagPath('crew1', { HOME: '/home/x', CKN_RECYCLE_FLAG: '/run/flag' }), '/run/flag')
   const procs: Record<number, { ppid: number; comm: string; args: string }> = {
     30: { ppid: 20, comm: 'node', args: 'node cortex-role.ts recycle' },
     20: { ppid: 10, comm: 'bash', args: 'bash -c x' },

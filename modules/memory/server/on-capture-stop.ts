@@ -46,7 +46,7 @@ export default (payload: unknown, ctx: ModuleCtx) => {
   } finally {
     store.close()
   }
-  // What the answer used of the memories the prompt showed: only those count as usage.
+  // What the answer used of the memories session start and the prompt showed: only those count as usage.
   try {
     const reply = p.last_assistant_message ?? lastReply(p.transcript_path)
     if (ctx.db && p.session_id && reply) gradeShown(new MemoryStore(ctx.db), ctx.dataDir, p.session_id, reply, Date.now())

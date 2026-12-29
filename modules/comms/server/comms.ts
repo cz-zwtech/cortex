@@ -9,7 +9,9 @@ import { ADDR, type Transport } from './transport.js'
 import type { Envelope, Metadata, Posted, Registry, RoleState } from './types.js'
 import type { AnnouncedRole } from './mesh/nodes.js'
 import { findNode, type ExternalDomain, type MeshView } from './mesh/view.js'
+import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 
 export type CommsOptions = {
   now?: () => number
@@ -72,6 +74,9 @@ export type InboxItem = {
   service?: string
 }
 
+/** What deleting a role did with its unhandled work: returned to the senders, or archived to a file. */
+export type RoleEnd = { returned: number; archived?: { count: number; file: string } }
+
 const memberOf = (from: string) => (from.includes('/') ? from.split('/')[1]! : from)
 
 /**
@@ -91,6 +96,14 @@ const serviceOf = (p: Posted, services: Record<string, string>): string | undefi
  * that is current when it is read.
  */
 const epochOf = (p: Posted, r: RoleState): number | undefined => p.epoch ?? (p.remote ? r.epoch : undefined)
+
+/** Write a deleted role's unhandled messages to a new file in `dir`; returns its path. */
+const archiveRole = (dir: string, record: { role: string; epoch: number; deletedAt: number; by: string; messages: Posted[] }): string => {
+  fs.mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, `${record.role}.${new Date(record.deletedAt).toISOString().replace(/[:.]/g, '-')}.json`)
+  fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' })
+  return file
+}
 
 /**
  * The comms service: roles, members, delivery and claims, over any transport.
@@ -167,9 +180,10 @@ export class Comms {
 
   /**
    * Delete a role. Its unclaimed work goes back to the senders as a notice in
-   * their own mailboxes, never silently dropped. Returns how many were returned.
+   * their own mailboxes, never silently dropped; with `archiveDir` it is written
+   * to a file there instead and no notice goes.
    */
-  async deleteRole(role: string, by: string): Promise<number> {
+  async deleteRole(role: string, by: string, opts: { archiveDir?: string } = {}): Promise<RoleEnd> {
     const { reg } = await this.state()
     const r = liveRole(reg, role)
     if (!r) throw new Error(`no such role: ${role}`)
@@ -177,7 +191,11 @@ export class Comms {
     const pending = posted.filter(
       (p) => p.type === 'msg' && epochOf(p, r) === r.epoch && !p.notify && ownership(p.id, posted).state === 'unclaimed',
     )
+    const at = this.stampOf()
+    // Written before the delete, so a failed write leaves the role and its queue as they were.
+    const file = opts.archiveDir ? archiveRole(opts.archiveDir, { role, epoch: r.epoch, deletedAt: at, by, messages: pending }) : undefined
     await this.emit({ op: 'delete', role }, by)
+    if (file) return { returned: 0, archived: { count: pending.length, file } }
     for (const p of pending) {
       const sender = memberOf(p.from)
       // The id the sender knows: a routed message's id on its origin node.
@@ -195,7 +213,7 @@ export class Comms {
       if (p.remote && this.transport.postTo) await this.transport.postTo(p.remote.node, ADDR.member(sender), notice)
       else if (!p.remote) await this.transport.post(ADDR.member(sender), notice)
     }
-    return pending.length
+    return { returned: pending.length }
   }
 
   // ── membership ───────────────────────────────────────────────────────────
@@ -283,13 +301,13 @@ export class Comms {
     member: string,
     from: string,
     to: string,
-    opts: { create?: boolean; meta?: Metadata; keep?: boolean } = {},
-  ): Promise<{ claimsLeft: string[]; deleted: boolean; returned: number }> {
+    opts: { create?: boolean; meta?: Metadata; keep?: boolean; archiveDir?: string } = {},
+  ): Promise<{ claimsLeft: string[]; deleted: boolean } & RoleEnd> {
     const { reg } = await this.state()
     if (!reg.members.get(member)?.roles.has(from)) throw new Error(`${member} is not in role ${from}`)
     const claimsLeft = await this.claimsOf(member, from)
     await this.join(to, { as: member, create: opts.create, meta: opts.meta })
-    const end = await this.leaveRole(from, member, { keep: opts.keep })
+    const end = await this.leaveRole(from, member, { keep: opts.keep, archiveDir: opts.archiveDir })
     return { claimsLeft, ...end }
   }
 
@@ -297,13 +315,13 @@ export class Comms {
    * Remove a member from a role; delete the role if that left it empty, unless
    * `keep`. The explicit removal of the last member is the role's explicit end.
    */
-  async leaveRole(role: string, member: string, opts: { keep?: boolean } = {}): Promise<{ deleted: boolean; returned: number }> {
+  async leaveRole(role: string, member: string, opts: { keep?: boolean; archiveDir?: string } = {}): Promise<{ deleted: boolean } & RoleEnd> {
     await this.leave(role, member)
     // A member left with no role is gone from the bus; keep no local record of it either.
     if (!(await this.state()).reg.members.get(member)?.roles.size) this.local.forgetMember(member)
     const after = await this.manifest(role)
     if (!after || after.members.length || opts.keep) return { deleted: false, returned: 0 }
-    return { deleted: true, returned: await this.deleteRole(role, member) }
+    return { deleted: true, ...(await this.deleteRole(role, member, { archiveDir: opts.archiveDir })) }
   }
 
   /**
@@ -385,7 +403,11 @@ export class Comms {
       // "cannot route or use roles or members from" it); naming the node still queues.
       const holders = view.nodes.filter((n) => holds(n.roles))
       const remote = holders.filter((n) => n.reachable)
-      const here = addr.kind === 'member' ? reg.members.has(addr.member) : !!liveRole(reg, addr.role) || (bare && reg.members.has(addr.role))
+      // A role kept here with no members (leave --keep) is not announced, so it never wins over the
+      // role with members on another node; it takes the message only when no node announces one.
+      const kept = liveRole(reg, addr.role)
+      const hasRole = !!kept && (kept.members.size > 0 || !holders.length)
+      const here = addr.kind === 'member' ? reg.members.has(addr.member) : hasRole || (bare && reg.members.has(addr.role))
       if (!here && !remote.length && holders.length) {
         // D1 (18 Oct 2026): with --queue-anyway, a name that only one node carries resolves to it
         // from that node's last announcement, and the message waits there until it is back.

@@ -23,6 +23,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import { runScript, shellQuote, tsxBin } from './paths.js'
+import { freshness } from './prebuilt.mjs'
 import path from 'node:path'
 import { LIFECYCLE_EVENTS } from './manifest.js'
 import {
@@ -34,6 +35,8 @@ import {
   registerAllow,
   unregisterAllow,
   CORTEX_MARKER,
+  namesDispatcher,
+  type HookEntry,
 } from './settings.js'
 import { discover } from './discover.js'
 
@@ -63,6 +66,28 @@ export const DEFAULT_HOOK_TIMEOUT_MS = 5_000
  */
 export const SETTINGS_HOOK_TIMEOUT_S = 10
 
+/**
+ * The harness timeout the dispatcher sizes its budget from. The installer writes SETTINGS_HOOK_TIMEOUT_S
+ * as a kill guard with headroom, not as a wish for slower prompts, so that value keeps the 5 s design
+ * budget. A value set by hand, or one below the design budget, is followed.
+ */
+export const budgetBaseMs = (configuredMs: number | undefined): number =>
+  configuredMs === undefined || configuredMs === SETTINGS_HOOK_TIMEOUT_S * 1000 ? DEFAULT_HOOK_TIMEOUT_MS : configuredMs
+
+/**
+ * The timeout settings.json gives the Cortex dispatcher for this event, in ms, or undefined when none is
+ * set. A person may raise it by hand (a slow machine, a large store); the dispatcher's budget follows it.
+ */
+export const configuredHookTimeoutMs = (settings: unknown, event: string): number | undefined => {
+  const groups = (settings as { hooks?: Record<string, { hooks?: { command?: unknown; timeout?: unknown }[] }[]> } | undefined)?.hooks?.[event]
+  for (const g of Array.isArray(groups) ? groups : []) {
+    for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
+      if (typeof h?.command === 'string' && namesDispatcher(h.command) && typeof h.timeout === 'number' && h.timeout > 0) return h.timeout * 1000
+    }
+  }
+  return undefined
+}
+
 export type HarnessPaths = {
   /** The harness config root, e.g. ~/.claude. NEVER a real one during tests. */
   claudeDir: string
@@ -80,14 +105,31 @@ const commandsDir = (p: HarnessPaths) => path.join(p.claudeDir, 'commands')
 const settingsFile = (p: HarnessPaths) => path.join(p.claudeDir, 'settings.json')
 
 /**
- * The dispatcher invocation the harness will run.
+ * The dispatcher invocation the harness will run: the launcher under plain node when this checkout has a
+ * prebuilt hook for these modules (core/prebuilt.mjs), else the TypeScript through the checkout's tsx.
+ * The launcher checks the build again on every call and runs the TypeScript itself once it is stale.
  *
  * Command form only, never an args array: an args array switches the harness to
  * exec form and skips shell expansion, which breaks any indirection in the
  * path. V1 learned this and documented it; encoding it here keeps it learned.
  */
 export const dispatcherCommand = (p: HarnessPaths, event: string): string =>
-  `${runScript(p.repoRoot, 'cortex-hook.ts')} ${event}`
+  freshness(p.repoRoot, p.modulesDir).fresh
+    ? `node ${shellQuote(path.join(p.repoRoot, 'bin', 'cortex-hook.mjs'))} ${event}`
+    : `${runScript(p.repoRoot, 'cortex-hook.ts')} ${event}`
+
+/**
+ * The background listener (comms' `cortex-role wake-wait`): an `asyncRewake` hook on SessionStart
+ * and Stop. It waits for the member's next message and exits 2, which wakes the session even when
+ * idle; the woken turn's Stop starts the next one. No model step arms it (10 Dec 2026: an agent
+ * must not end up deaf). A week is the longest wait the hook gets; the listener ends itself an hour
+ * before, since an exit after the harness's deadline wakes nothing (spike, 10 Dec 2026).
+ */
+export const WAKE_EVENTS = ['SessionStart', 'Stop'] as const
+export const WAKE_HOOK_TIMEOUT_S = 7 * 24 * 3600
+export const wakeCommand = (p: HarnessPaths): string => `${runScript(p.repoRoot, 'cortex-role.ts')} wake-wait`
+const wakeEntries = (p: HarnessPaths) => (event: string): HookEntry[] =>
+  (WAKE_EVENTS as readonly string[]).includes(event) ? [{ type: 'command', command: wakeCommand(p), asyncRewake: true, timeout: WAKE_HOOK_TIMEOUT_S }] : []
 
 /**
  * The comms watcher, pre-approved. Sessions re-arm it every 30 minutes; in auto
@@ -121,6 +163,7 @@ export const installHooks = async (p: HarnessPaths): Promise<InstallResult> => {
     LIFECYCLE_EVENTS,
     (event) => dispatcherCommand(p, event),
     SETTINGS_HOOK_TIMEOUT_S,
+    wakeEntries(p),
   )
   await writeSettings(file, registerAllow(next, [watchAllowRule(p)], isWatchRule))
   return {

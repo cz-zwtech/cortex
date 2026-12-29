@@ -82,13 +82,14 @@ test('remind: a regex rule shows its matches; a manual-check rule is reminded on
 test('Stop: a reply for an external target that breaks a deny rule goes back once', () => {
   const { dataDir, ctx } = rig()
   const stop = (reply: string, over: Record<string, unknown> = {}) =>
-    onStopAudit({ session_id: 't1', last_assistant_message: reply, ...over }, ctx) as { decision?: string; reason?: string } | undefined
+    onStopAudit({ session_id: 't1', last_assistant_message: reply, ...over }, ctx) as { decision?: string; additionalContext?: string } | undefined
   assert.equal(stop('Revenue is up — a lot.'), undefined, 'no external target named')
   noteTarget(dataDir, 't1', 'draft a slack message to the client about revenue')
   const r = stop('Revenue is up — a lot.')!
-  assert.equal(r.decision, 'deny')
-  assert.match(r.reason!, /^Cortex reminder \(not an error\): /)
-  assert.match(r.reason!, /this chat reply for .*no-dashes/s)
+  assert.equal(r.decision, undefined)
+  assert.match(r.additionalContext!, /^Cortex rules check: /)
+  assert.match(r.additionalContext!, /this chat reply for .*no-dashes/s)
+  assert.equal(stop('Revenue is up — a lot.'), undefined, 'once: the target was taken, so the rewrite is not checked again')
   noteTarget(dataDir, 't1', 'draft a slack message to the client about revenue')
   assert.equal(stop('Revenue is up — a lot.', { stop_hook_active: true }), undefined, 'the rewrite passes')
   noteTarget(dataDir, 't1', 'draft a slack message to the client about revenue')

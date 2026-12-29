@@ -250,6 +250,7 @@ switch (cmd) {
       journal: systemd.state() === 'absent' ? { ok: false, why: `no ${UNIT} unit` } : readJournal(since),
       logs: cortexLogFiles(dir, dataRoot()).map((f) => scanLog(f, since)),
       links: linksOf(readStatus(dir)),
+      ...(readStatus(dir)?.storeErrors ? { store: readStatus(dir)!.storeErrors } : {}),
     }
     for (const line of renderHealth(health)) console.log(line)
     break

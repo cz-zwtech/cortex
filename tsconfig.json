@@ -15,5 +15,5 @@
     "noEmit": true,
     "resolveJsonModule": true
   },
-  "include": ["core", "test", "modules", "bin"]
+  "include": ["core", "test", "modules", "bin", "scripts"]
 }

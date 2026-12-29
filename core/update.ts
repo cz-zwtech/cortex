@@ -1,7 +1,7 @@
 /**
  * Updating a Cortex checkout in place, without breaking the sessions using it.
  *
- * Every Cortex hook runs `<checkout>/node_modules/.bin/tsx <checkout>/bin/cortex-hook.ts`, so the
+ * Every Cortex hook runs `<checkout>/bin/cortex-hook.ts` (through tsx, or prebuilt in dist/), so the
  * checkout IS the running system. Two moments in an update would break a hook
  * that fires during them: files changing under `git merge`, and node_modules
  * disappearing under `npm ci`. Both are handled:
@@ -27,7 +27,9 @@ export type Mode = 'off' | 'ask' | 'auto'
 export { lockPath, updateInProgress } from './updateLock.js'
 import { lockPath, updateInProgress } from './updateLock.js'
 import { backupMemory } from './backup.js'
-import { modulesDir } from './paths.js'
+import { claudeConfigDir, dataRoot, meshDir, modulesDir, stateDir } from './paths.js'
+import { installArgs, resolveInstallMode } from './installMode.js'
+import { hookedSettings } from './serviceInstall.js'
 
 const git = (repo: string, ...args: string[]) => {
   const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf-8', timeout: 60_000 })
@@ -103,12 +105,18 @@ export type Steps = {
   postUpdate: (repo: string) => string[] | void
 }
 
+/**
+ * npm ci in the staging dir. Our own preinstall, the V1 check for a V1 updater pulling V2, is told to
+ * stand down: this updater is V2. Dependencies' own install scripts still run.
+ */
+export const installDepsAside = (dir: string): void => {
+  const r = spawnSync('npm', ['ci', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf-8', timeout: 600_000, env: { ...process.env, CORTEX_SKIP_V1_CHECK: '1' } })
+  if (r.status !== 0) throw new Error(`npm ci: ${(r.stderr || r.stdout).trim().slice(-400)}`)
+}
+
 const defaultSteps: Steps = {
   backup: (repo) => backupMemory('update', repo),
-  installDeps: (dir) => {
-    const r = spawnSync('npm', ['ci', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf-8', timeout: 600_000 })
-    if (r.status !== 0) throw new Error(`npm ci: ${(r.stderr || r.stdout).trim().slice(-400)}`)
-  },
+  installDeps: installDepsAside,
   postUpdate: (repo) => {
     // Core names no module: each installed module says what it needs around an update (`update` in its
     // manifest): comms pauses and resumes its mesh daemon, memory reindexes.
@@ -119,8 +127,12 @@ const defaultSteps: Steps = {
       const r = spawnSync(tsx, [file, ...args], { cwd: repo, encoding: 'utf-8', timeout: 300_000 })
       if (r.status !== 0) throw new Error(`${step.module} ${step.command}: ${(r.stderr || r.stdout).trim().slice(-400)}`)
     }
+    // The install in this account's own mode (a gateway or service account must not get the user install);
+    // settled before any module step, so a refusal leaves the mesh daemon as it was.
+    const how = resolveInstallMode({ stateDir: stateDir(), meshDir: meshDir(), dataRoot: dataRoot(), hooked: !!hookedSettings(claudeConfigDir()) })
+    if ('error' in how) throw new Error(`cortex-install not run: ${how.error}`)
     for (const step of moduleSteps(modulesDir(), 'before')) run(step)
-    const r = spawnSync(tsx, ['bin/cortex-install.ts', 'install', '--no-mesh-start'], { cwd: repo, encoding: 'utf-8', timeout: 300_000 })
+    const r = spawnSync(tsx, ['bin/cortex-install.ts', ...installArgs(how.mode)], { cwd: repo, encoding: 'utf-8', timeout: 300_000 })
     if (r.status !== 0) throw new Error(`cortex-install: ${(r.stderr || r.stdout).trim().slice(-400)}`)
     for (const step of moduleSteps(modulesDir(), 'after')) run(step)
     return r.stdout.split('\n').filter((l) => /duplicate Cortex hook/.test(l)).map((l) => l.trim().replace(/^hooks:\s*removed/, 'Removed'))
@@ -183,6 +195,8 @@ export const update = (repo: string, stateDir: string, steps: Steps = defaultSte
         const stage = fs.mkdtempSync(path.join(repo, '.deps-staging-'))
         try {
           for (const f of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(repo, f), path.join(stage, f))
+          // npm runs package.json's own lifecycle scripts too, and they live in scripts/
+          if (fs.existsSync(path.join(repo, 'scripts'))) fs.cpSync(path.join(repo, 'scripts'), path.join(stage, 'scripts'), { recursive: true })
           steps.installDeps(stage)
           const old = `${nm}.old-${process.pid}`
           if (fs.existsSync(nm)) fs.renameSync(nm, old)

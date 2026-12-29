@@ -32,8 +32,8 @@ import { machineId } from '../../../core/machineId.js'
 import { applicableConstraints, constraintsShownSince, isShown, loadPrivacy, markConstraintsShown, renderConstraints, scopeOfCwd } from './constraints.js'
 import { injectsInto } from './headless.js'
 import { renderHits } from './inject.js'
-import { recall, type RecallResult } from './recall.js'
-import { lexicalSeed } from './seed.js'
+import { recall, type RecallOptions, type RecallResult } from './recall.js'
+import { capQuery, lexicalSeed } from './seed.js'
 import { MemoryStore } from './store.js'
 import { appendRecallLog } from './recallLog.js'
 import { queryTerms, terms } from './relevance.js'
@@ -49,8 +49,8 @@ import type { Memory } from './types.js'
  * Depth, when the prompt asks why: the dialogue behind the answer, in a budget
  * of its own (design 4.6). Graded as related now; Stop upgrades what the answer used.
  */
-const depthContext = (ctx: ModuleCtx, query: string, hits: Memory[], session: string | undefined): string => {
-  if (!wantsDepth(query)) return ''
+const depthContext = (ctx: ModuleCtx, prompt: string, query: string, hits: Memory[], session: string | undefined): string => {
+  if (!wantsDepth(prompt)) return ''
   let store: ContextStore | undefined
   try {
     store = new ContextStore(contextStorePath(ctx.dataDir))
@@ -97,11 +97,13 @@ export const PROMPT_K = 4
 /** Constraints at prompt time: the write-time check (up to five) is where they matter most. */
 export const PROMPT_MAX_CONSTRAINTS = 2
 /**
- * The least query relevance a prompt-time hit needs. Calibrated on a sample of
- * prompts: off-topic ones topped out near 0.1, and the hits judged relevant sat
- * at 0.25 and above. Retune from recall.jsonl.
+ * The least query relevance a prompt-time hit needs, with no half-bar path (strictFloor). Set from a
+ * replay of 200 of Corey's prompts (15 Dec 2026): 0.25 dropped mostly stale resume notes and
+ * off-topic project memories; 0.30 cut real hits at 0.27 to 0.30. The relative cut (relativeSimilarity)
+ * is left off here: at 0.5 of the top hit it dropped real hits at 0.26 to 0.28. Retune with
+ * scripts/recall-replay.ts.
  */
-export const PROMPT_MIN_SIMILARITY = 0.2
+export const PROMPT_MIN_SIMILARITY = 0.25
 /** How much subject indexing one prompt may do before recall. */
 const SUBJECT_CATCHUP = 300
 const SUBJECT_CATCHUP_MS = 250
@@ -131,6 +133,62 @@ const expansion = (query: string, resolved: Resolved): Map<string, string[]> | u
   return map.size ? map : undefined
 }
 
+export type PromptRecallSettings = Pick<RecallOptions, 'minSimilarity' | 'strictFloor' | 'relativeSimilarity'>
+
+/** What prompt-time recall runs with. scripts/recall-replay.ts replays prompts under others. */
+export const PROMPT_RECALL: PromptRecallSettings = {
+  minSimilarity: PROMPT_MIN_SIMILARITY,
+  strictFloor: true,
+}
+
+export type PromptRecall = {
+  out: RecallResult
+  /** The first pass, when it was weak enough that a second ran. */
+  first?: RecallResult
+  query: string
+  resolved: Resolved
+  synonyms?: Map<string, string[]>
+}
+
+/**
+ * Recall for one prompt, with the expanded second pass when the first is weak.
+ * Reads the store and writes nothing, so the replay can run it against a read-only copy.
+ */
+export const promptRecall = (store: MemoryStore, prompt: string, opts: { cwd?: string; settings?: PromptRecallSettings; asOf?: number } = {}): PromptRecall => {
+  // Recall and the dialogue search read at most the prompt's rarest terms; constraints and the depth trigger see the whole prompt.
+  const capped = capQuery(store, prompt)
+  const query = capped.query
+  // The frequencies capQuery counted are reused, so recall does not scan for them again.
+  const n = store.count()
+  const idf = new Map<string, number>()
+  const termWeight = (t: string): number => {
+    if (!idf.has(t)) idf.set(t, Math.log(1 + n / (1 + (capped.frequencies.get(t) ?? store.documentFrequency(t)))))
+    return idf.get(t)!
+  }
+  const resolved = resolveRoles(store, queryTerms(query))
+  const pass = (extra: { seedQuery?: string; synonyms?: Map<string, string[]> } = {}) =>
+    recall(query, {
+      resolved,
+      store,
+      seeds: [lexicalSeed(store, capped.frequencies)],
+      termWeight,
+      asOf: opts.asOf ?? Date.now(),
+      // Room for the repeats this session already has to be passed over.
+      k: PROMPT_K * 2,
+      ...(opts.settings ?? PROMPT_RECALL),
+      ...(opts.cwd ? { threadScope: scopeOfCwd(opts.cwd) } : {}),
+      ...extra,
+    })
+  const first = pass()
+  // EMPTY OR WEAK: ONE EXPANDED RE-QUERY. A role asked for in other words ("who runs marketing",
+  // "marketing exec") is re-asked as its titles and the people holding them; if that finds nothing
+  // either, nothing is injected and the model says it does not know.
+  const synonyms = weak(first) ? expansion(query, resolved) : undefined
+  if (!synonyms) return { out: first, query, resolved }
+  const out = pass({ seedQuery: `${query} ${[...synonyms.values()].flat().join(' ')}`, synonyms })
+  return { out, first, query, resolved, synonyms }
+}
+
 const logPass = (ctx: ModuleCtx, session: string | undefined, pass: 1 | 2, out: RecallResult, query: string, resolved: Resolved) =>
   appendRecallLog(ctx.dataDir, {
     at: Date.now(),
@@ -145,6 +203,7 @@ const logPass = (ctx: ModuleCtx, session: string | undefined, pass: 1 | 2, out: 
     trimmed: [],
     suppressed: [],
     belowMinSim: out.cut.belowMinSim,
+    belowRelativeSim: out.cut.belowRelativeSim,
     droppedForSize: 0,
     droppedByFloor: out.cut.droppedByFloor,
     constraints: [],
@@ -153,37 +212,16 @@ const logPass = (ctx: ModuleCtx, session: string | undefined, pass: 1 | 2, out: 
 const handler = (payload: unknown, ctx?: ModuleCtx) => {
   if (!ctx?.db || !injectsInto()) return undefined
   const p = (payload ?? {}) as PromptPayload
-  const query = typeof p.prompt === 'string' ? userText(p.prompt) : ''
-  if (query.length < MIN_QUERY_LENGTH) return undefined
+  const prompt = typeof p.prompt === 'string' ? userText(p.prompt) : ''
+  if (prompt.length < MIN_QUERY_LENGTH) return undefined
 
   try {
     const store = new MemoryStore(ctx.db)
     // A slice of subject catch-up per prompt; a sweep does the rest.
     indexSubjects(store, { limit: SUBJECT_CATCHUP, deadline: Date.now() + SUBJECT_CATCHUP_MS })
-    const resolved = resolveRoles(store, queryTerms(query))
-    const pass = (extra: { seedQuery?: string; synonyms?: Map<string, string[]> } = {}) =>
-      recall(query, {
-        resolved,
-        store,
-        seeds: [lexicalSeed(store)],
-        asOf: Date.now(),
-        // Room for the repeats this session already has to be passed over.
-        k: PROMPT_K * 2,
-        minSimilarity: PROMPT_MIN_SIMILARITY,
-        ...(p.cwd ? { threadScope: scopeOfCwd(p.cwd) } : {}),
-        ...extra,
-      })
-    let out = pass()
-    let passNo: 1 | 2 | undefined
-    // EMPTY OR WEAK: ONE EXPANDED RE-QUERY. A role asked for in other words ("who runs marketing",
-    // "marketing exec") is re-asked as its titles and the people holding them; if that finds nothing
-    // either, nothing is injected and the model says it does not know.
-    const synonyms = weak(out) ? expansion(query, resolved) : undefined
-    if (synonyms) {
-      logPass(ctx, p.session_id, 1, out, query, resolved)
-      out = pass({ seedQuery: `${query} ${[...synonyms.values()].flat().join(' ')}`, synonyms })
-      passNo = 2
-    }
+    const { out, first, query, resolved, synonyms } = promptRecall(store, prompt, { cwd: p.cwd })
+    if (first) logPass(ctx, p.session_id, 1, first, query, resolved)
+    const passNo = first ? 2 : undefined
 
     // Reported to the operator, never to the model: an empty graph is our
     // incompleteness, and saying so on every prompt would spend the injection
@@ -215,7 +253,7 @@ const handler = (payload: unknown, ctx?: ModuleCtx) => {
     // Constraints about what this prompt, or a memory it brought up, is about: wherever they were written.
     const seen = constraintsShownSince(ctx.dataDir, p.session_id, now - REPEAT_WINDOW_MS)
     const constraints = applicableConstraints(store, {
-      texts: [query],
+      texts: [prompt],
       topics: fresh.filter((h) => shownIds.has(h.memory.id)).map((h) => `${h.memory.name.replace(/[-_]+/g, ' ')}\n${h.memory.description}`),
       cwd: p.cwd,
       machine: [machineId(), os.hostname()],
@@ -227,7 +265,7 @@ const handler = (payload: unknown, ctx?: ModuleCtx) => {
     })
     markConstraintsShown(ctx.dataDir, p.session_id, constraints, now)
     const constraintText = renderConstraints(constraints)
-    const depth = depthContext(ctx, query, fresh.map((h) => h.memory).filter((m) => shownIds.has(m.id)), p.session_id)
+    const depth = depthContext(ctx, prompt, query, fresh.map((h) => h.memory).filter((m) => shownIds.has(m.id)), p.session_id)
     appendRecallLog(ctx.dataDir, {
       at: Date.now(),
       ...(p.session_id ? { session: p.session_id } : {}),
@@ -242,6 +280,7 @@ const handler = (payload: unknown, ctx?: ModuleCtx) => {
       trimmed: rendered.trimmed,
       suppressed,
       belowMinSim: out.cut.belowMinSim,
+      belowRelativeSim: out.cut.belowRelativeSim,
       droppedForSize: rendered.dropped,
       droppedByFloor: out.cut.droppedByFloor,
       constraints: constraints.map((c) => `${c.memoryId}#${c.ord}`),
@@ -257,10 +296,11 @@ const handler = (payload: unknown, ctx?: ModuleCtx) => {
       memories: rendered.included.map((id, i) => ({ id, name: byId.get(id)!.name, text: blocks[i] ?? '' })),
     })
 
-    if (rendered.dropped || out.cut.droppedByFloor) {
+    if (rendered.dropped || out.cut.droppedByFloor || out.cut.belowRelativeSim) {
       ctx.log(
         `recall: injected ${rendered.included.length}, ` +
           `${out.cut.droppedByFloor} below the relevance floor, ` +
+          `${out.cut.belowRelativeSim} below the relative similarity, ` +
           `${rendered.dropped} did not fit ${PROMPT_BUDGET_BYTES}B`,
       )
     }

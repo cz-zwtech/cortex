@@ -69,6 +69,7 @@
     "test/session.test.ts",
     "test/watch.test.ts",
     "test/stop-holds.test.ts",
+    "test/waker.test.ts",
     "test/external.test.ts",
     "test/move.test.ts",
     "test/directory.test.ts",
@@ -94,7 +95,12 @@
     "test/mesh/seams.test.ts",
     "test/mesh/connect.test.ts",
     "test/mesh/busy.test.ts",
-    "test/mesh/duplicates.test.ts"
+    "test/mesh/store-full.test.ts",
+    "test/mesh/duplicates.test.ts",
+    "test/mesh/empty-role.test.ts",
+    "test/daemonWatch.test.ts",
+    "test/readiness-threads.test.ts",
+    "test/start-share.test.ts"
   ],
   "extends": [
     {

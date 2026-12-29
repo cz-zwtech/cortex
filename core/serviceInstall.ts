@@ -14,6 +14,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { namesDispatcher } from './settings.js'
+
 export const SERVICE_MODULES = ['comms']
 
 export type ServiceOpts = { alias: string; port: number; peer: string; role: string; modules: string[] }
@@ -64,7 +66,7 @@ export const ensureNodeId = (stateDir: string, alias: string): { id: string; min
 export const hookedSettings = (claudeDir: string): string | undefined => {
   const file = path.join(claudeDir, 'settings.json')
   try {
-    return fs.readFileSync(file, 'utf-8').includes('cortex-hook.ts') ? file : undefined
+    return namesDispatcher(fs.readFileSync(file, 'utf-8')) ? file : undefined
   } catch {
     return undefined
   }

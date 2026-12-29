@@ -63,6 +63,9 @@ const USAGE = `cortex-memory: inspect and correct the memory graph
                          recent runs (tokens, cost, outcome); undo one run whole
   facets [memory]        a memory's facets, or the facet vocabulary with counts
   stale [memory]         memories flagged stale (contradicted, condition lapsed, unconfirmed); never removed
+  recall-report [--since 7d|12h|<ISO time>] [--top N] [--json]
+                         shown, used and used/shown per surface over the window (default 7d), and the
+                         top N (default 10) memories shown 5+ times and never used. A lower bound
   context search <words…> [-n N]   keyword search over captured dialogue
   context window <block id> [n]    a block with n blocks either side (default 3)
   context why <memory id|name>     the dialogue that produced a memory (its anchors)
@@ -91,6 +94,7 @@ const USAGE = `cortex-memory: inspect and correct the memory graph
          [--waiting-on <member> --topic "<text>"] [--project <scope>] [--via-subagent]
   thread propose-done <name> --result "<text>" [--deliverable <path>]... [--project <scope>] [--via-subagent]
   thread confirm <name> [--project <scope>]
+  thread show <name> [--project <scope>] [--all]
   thread list [--owner <member>] [--project <scope>] [--all] [--done] [--json]
                          in-flight thread records, owned by the member, append-only (each entry
                          keeps its time and writer). S is in-progress, waiting, blocked or parked;
@@ -115,7 +119,8 @@ const lifecycle = new Lifecycle({
 })
 // capture and context read and write only the context store: they never start the
 // module lifecycle, so a detached catch-up cannot contend with a sweep for the graph.
-if (!['capture', 'context'].includes(process.argv[2] ?? '')) await lifecycle.run()
+// recall-report opens the graph read-only itself, so starting modules could only write.
+if (!['capture', 'context', 'recall-report'].includes(process.argv[2] ?? '')) await lifecycle.run()
 
 const caps = lifecycle.capabilities
 const out: string[] = []
@@ -454,10 +459,12 @@ switch (verb) {
         die(`refused: no repair without a backup (${err instanceof Error ? err.message : String(err)})`)
       }
     }
-    const r = need<(o?: { repair?: boolean }) => { checked: number; missing: { seq: number; slug: string; source: string }[]; repaired: string[] }>('memory.verify')({ repair })
+    const r = need<(o?: { repair?: boolean }) => { checked: number; missing: { seq: number; slug: string; source: string }[]; repaired: string[]; damaged?: { segment: string; line: number; reason: string }[] }>('memory.verify')({ repair })
     out.push(`${r.checked} memories of this machine checked; ${r.missing.length} in the journal with no graph row${r.missing.length && !repair ? ' (cortex-memory verify --repair writes them in)' : ''}`)
     for (const m of r.missing) out.push(`  seq ${m.seq}  ${m.slug}  (${m.source})`)
     if (repair) out.push(`repaired: ${r.repaired.length}`)
+    out.push(`journal: ${r.damaged?.length ? `${r.damaged.length} damaged record(s)` : 'every own segment record intact'}`)
+    for (const e of r.damaged ?? []) out.push(`  ${e.segment}:${e.line}  ${e.reason}`)
     break
   }
 
@@ -598,6 +605,18 @@ switch (verb) {
       out.push(`${new Date(f.since).toISOString().slice(0, 10)}  ${f.reason.padEnd(16)}  ${store.get(f.memory)?.name ?? f.memory}${f.detail ? `  (${f.detail})` : ''}`)
     }
     if (!out.length) out.push(target ? 'not flagged' : 'nothing flagged stale')
+    break
+  }
+
+  case 'recall-report': {
+    const path = await import('node:path')
+    const { LOWER_BOUND_NOTE, parseSince, recallReport, renderRecallReport } = await import('../modules/memory/server/recallReport.js')
+    const sinceArg = flagValue('--since') ?? '7d'
+    const since = parseSince(sinceArg) ?? die(`--since takes 7d, 12h or an ISO time, not "${sinceArg}"`)
+    const top = Number(flagValue('--top') ?? 10)
+    if (!Number.isInteger(top) || top < 1) die('--top takes a whole number of at least 1')
+    const report = recallReport({ dataDir: path.join(dataRoot(), 'memory'), dbFile: dbPath(), since, top })
+    out.push(...(rest.includes('--json') ? [JSON.stringify({ ...report, note: LOWER_BOUND_NOTE })] : renderRecallReport(report)))
     break
   }
 
@@ -838,7 +857,7 @@ switch (verb) {
 
   case 'thread': {
     const [sub, ...args] = rest
-    const THREAD_USAGE = 'usage: cortex-memory thread open|note|propose-done|confirm|list ... (cortex-memory help)'
+    const THREAD_USAGE = 'usage: cortex-memory thread open|note|propose-done|confirm|list|show ... (cortex-memory help)'
     const valueFlags = new Set(['--project', '--next', '--status', '--result', '--deliverable', '--waiting-on', '--topic', '--owner'])
     for (const [i, a] of args.entries()) {
       if (valueFlags.has(a) && (args[i + 1] === undefined || args[i + 1]!.startsWith('--'))) die(`${a} needs a value`)
@@ -858,6 +877,7 @@ switch (verb) {
       proposeDone: (i: unknown, w: unknown, session?: string) => ThreadView
       confirm: (i: unknown, w: unknown, session?: string) => ThreadView
       list: (o: unknown) => ThreadView[]
+      show: (i: unknown, w: unknown) => string[]
     }>('memory.thread')
     const session = process.env.CLAUDE_CODE_SESSION_ID || undefined
     const writer = async () => ({ member: await member(), ...(has('--via-subagent') ? { viaSubagent: true } : {}) })
@@ -891,6 +911,14 @@ switch (verb) {
         break
       case 'confirm':
         said(run(() => api.confirm({ name, project, here }, w, session)))
+        break
+      case 'show':
+        try {
+          out.push(...api.show({ name, project, here, all: has('--all') }, w))
+        } catch (err) {
+          if (err instanceof Error && err.name === 'ThreadRefused') die(`cortex-memory thread: ${err.message}`)
+          throw err
+        }
         break
       case 'list': {
         const owner = one('--owner') ?? (await member())

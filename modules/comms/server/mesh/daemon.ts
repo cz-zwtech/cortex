@@ -34,7 +34,7 @@ import path from 'node:path'
 import WebSocket, { WebSocketServer } from 'ws'
 
 import { Link, type Hello } from './link.js'
-import { MeshLog, type MeshRecord } from './log.js'
+import { guardStorage, MeshLog, type MeshRecord, type StoreErrors } from './log.js'
 import { isPrivateAddress } from './net.js'
 import { isValidated, NodeTable, type AnnouncedRole, type Announcement, type Intent, type Source } from './nodes.js'
 import { readPeers } from './peers.js'
@@ -97,6 +97,8 @@ export type Status = {
     /** Offline past its limit: nothing is held or accepted for it until it is back. */
     expired?: boolean
   }[]
+  /** Storage failures the daemon lived through (a full disk, an I/O error), by code. */
+  storeErrors?: StoreErrors
 }
 
 export const statusFile = (dir: string) => path.join(dir, 'status.json')
@@ -499,17 +501,18 @@ export const serve = async (
     ws.once('unexpected-response', (_req, res) => fail(`unexpected HTTP ${res.statusCode}`))
   }
 
+  const storeErrors: StoreErrors = {}
+  const guarded = (what: string, body: () => void) => guardStorage(storeErrors, what, body)
+
   let dataVersion = log.db.pragma('data_version', { simple: true }) as number
   const recheckMs = opts.rolesRecheckMs ?? 30_000
   let rolesAt = Date.now()
-  const tick = setInterval(() => {
+  const tick = setInterval(guarded('the watch tick', () => {
     if (stopped) return
     // Another process (a session) appended: stream it out, and re-announce if our roles changed.
     const v = log.db.pragma('data_version', { simple: true }) as number
     const appended = v !== dataVersion
     if (appended || Date.now() - rolesAt >= recheckMs) {
-      dataVersion = v
-      rolesAt = Date.now()
       const roles = rolesOf()
       if (JSON.stringify(roles) !== JSON.stringify(announcedRoles)) {
         announcedRoles = roles
@@ -524,14 +527,20 @@ export const serve = async (
         takeAnnouncements()
         dropForgotten()
       }
+      // Only once the work is done: a tick skipped on a store error repeats it, rather than leaving
+      // records a session wrote during the failure unstreamed until the next local append (review, 10 Dec).
+      dataVersion = v
+      rolesAt = Date.now()
     }
     if (isValidated(intent, me.roles)) announce()
     pumpRoutes()
     for (const url of dialTargets()) dial(url)
-  }, WATCH_MS)
+  }), WATCH_MS)
 
   const heartbeat = setInterval(() => {
     for (const l of links) {
+      // A link holding back for a failing store reads no pongs; it is waiting, not dead.
+      if (l.holding) continue
       if (Date.now() - l.lastPongAt > DEAD_MS) {
         l.ws.terminate()
         continue
@@ -644,6 +653,7 @@ export const serve = async (
         ...(dialErrors.has(url) ? { lastError: dialErrors.get(url) } : {}),
         ...(backoff.has(url) ? { nextAttemptAt: backoff.get(url)!.next } : {}),
       })),
+    ...(Object.keys(storeErrors).length ? { storeErrors: { ...storeErrors } } : {}),
     nodes: (() => {
       const linked = new Set(readyNodes())
       const r = routes()
@@ -667,7 +677,7 @@ export const serve = async (
     })(),
   })
   writeStatus(dir, status())
-  const statusTimer = setInterval(() => writeStatus(dir, status()), STATUS_MS)
+  const statusTimer = setInterval(guarded('the status write', () => writeStatus(dir, status())), STATUS_MS)
 
   // Once, whoever asks first: a conflict stops it, and its owner may close it again after.
   let closing: Promise<void> | undefined

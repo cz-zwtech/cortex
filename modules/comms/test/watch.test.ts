@@ -6,10 +6,11 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 
 import { handle, handleStop } from '../server/hooks.js'
+import { takeReminders } from '../../../core/pendingReminders.js'
 import { Comms } from '../server/comms.js'
 import { LocalIdentity } from '../server/identity.js'
 import { MemoryTransport } from '../server/transport.js'
-import { recordPrompt, recordWatch, STOP_BLOCKS_PER_LAPSE, takeReminder, watchStatus, WATCH_STALE_MS } from '../server/watchState.js'
+import { recordPrompt, recordWatch, takeReminder, watchStatus, WATCH_STALE_MS } from '../server/watchState.js'
 import { isolatedEnv } from '../../../test/isolatedEnv.js'
 
 const REPO = path.resolve(import.meta.dirname, '..', '..', '..')
@@ -132,31 +133,32 @@ test('join creates a missing role without --create, and says which happened', ()
   assert.match(second.stdout, /^joined role docs as docs-1/m)
 })
 
-test('STOP: a member told its watcher is down cannot end the turn; the hold is bounded per lapse; a live watcher passes', async () => {
+test('STOP: a member told its watcher is down ends the turn, and the re-arm instruction waits for its next prompt; a live watcher has none', async () => {
   const dir = tmp()
   const { local } = await member(dir)
   const open = () => ({ local })
   const stop = () => handleStop({ session_id: 's1' }, ctx(dir), open, {}, 0)
+  const note = () => takeReminders(dir, 's1').find((t) => t.startsWith('Cortex comms: re-arm your watcher.'))
 
   // The expiry case: the watch ended (the Monitor window closed) and the woken session declines to re-arm.
   const t0 = Date.now()
   recordWatch(dir, { member: 'crew1', pid: 1, startedAt: t0 - 60_000, beatAt: t0 - 1000, endedAt: t0 - 500 })
   recordPrompt(dir, 'crew1', t0)
-  for (let i = 0; i < STOP_BLOCKS_PER_LAPSE; i++) {
-    const r = (await stop()) as { decision: string; reason: string }
-    assert.equal(r.decision, 'deny', `held ${i + 1}`)
-    assert.match(r.reason, /^Cortex reminder \(not an error\): re-arm your watcher\. crew1 has no live watcher since .*Re-arm it now.*never unreachable.*watch" and timeout_ms 1800000/)
-  }
-  assert.equal(await stop(), undefined, 'bounded: a session that cannot run Monitor is not looped')
+  assert.equal(await stop(), undefined, 'never held: Claude Code would show it as a hook problem')
+  assert.match(note()!, /^Cortex comms: re-arm your watcher\. crew1 has had no live watcher since .*never unreachable.*watch" and timeout_ms 1800000/)
+  assert.equal(await stop(), undefined)
+  assert.equal(note(), undefined, 'once per lapse')
 
-  // Re-armed: the turn ends normally.
+  // Re-armed: nothing is noted.
   recordWatch(dir, { member: 'crew1', pid: 2, startedAt: Date.now(), beatAt: Date.now() })
   assert.equal(await stop(), undefined)
+  assert.equal(note(), undefined)
 
-  // The next lapse is held again, once a prompt has told the session about it.
+  // The next lapse is noted again, once a prompt has told the session about it.
   recordWatch(dir, { member: 'crew1', pid: 2, startedAt: Date.now(), beatAt: Date.now(), endedAt: Date.now() + 1 })
   recordPrompt(dir, 'crew1', Date.now() + 2)
-  assert.equal(((await stop()) as { decision: string }).decision, 'deny')
+  assert.equal(await stop(), undefined)
+  assert.ok(note())
 })
 
 test('STOP: a watcher that starts during the grace counts as live; non-members, subagents and headless runs are never held', async () => {
@@ -186,12 +188,12 @@ test('a routed send says when nobody at the address is listening, and says nothi
   assert.equal(notListening(roles, { kind: 'member', role: 'pm', member: 'pm' }), '')
 })
 
-test('STOP: with its default grace, the hold is decided inside the dispatcher budget (1750 ms), or it would be cut off', async () => {
+test('STOP: with its default grace, the note is decided inside the dispatcher budget (1750 ms), or it would be cut off', async () => {
   const dir = tmp()
   const { local } = await member(dir)
   const t0 = Date.now()
-  const r = (await handleStop({ session_id: 's1' }, ctx(dir), () => ({ local }), {})) as { decision: string }
-  assert.equal(r.decision, 'deny')
+  assert.equal(await handleStop({ session_id: 's1' }, ctx(dir), () => ({ local }), {}), undefined)
+  assert.ok(takeReminders(dir, 's1').some((t) => t.startsWith('Cortex comms: re-arm your watcher.')))
   assert.ok(Date.now() - t0 < 1_500, `took ${Date.now() - t0} ms`)
 })
 

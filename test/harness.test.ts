@@ -28,10 +28,12 @@ import {
   uninstallStatusCommand,
   binDirOf,
   watchAllowRule,
+  WAKE_EVENTS,
+  WAKE_HOOK_TIMEOUT_S,
   type HarnessPaths,
 } from '../core/harness.js'
 import { LIFECYCLE_EVENTS } from '../core/manifest.js'
-import { CORTEX_MARKER, duplicateHooks } from '../core/settings.js'
+import { CORTEX_MARKER, duplicateHooks, hasWakeHook } from '../core/settings.js'
 
 const REPO = path.resolve(import.meta.dirname, '..')
 
@@ -64,10 +66,32 @@ test('installing core registers exactly one hook per lifecycle event', async (t)
   for (const event of LIFECYCLE_EVENTS) {
     const groups = settings.hooks[event]
     assert.equal(groups.length, 1, `${event} must have exactly one registration`)
-    assert.equal(groups[0].hooks.length, 1)
-    assert.match(groups[0].hooks[0].command, /cortex-hook\.ts/)
-    assert.equal(groups[0].hooks[0]._marker, CORTEX_MARKER)
+    const [dispatcher, ...rest] = groups[0].hooks
+    assert.match(dispatcher.command, /cortex-hook\.(ts|mjs)/)
+    assert.equal(dispatcher._marker, CORTEX_MARKER)
+    // SessionStart and Stop also start the background listener; no other event does.
+    assert.deepEqual(rest.length, (WAKE_EVENTS as readonly string[]).includes(event) ? 1 : 0, event)
   }
+})
+
+test('the listener hook: asyncRewake wake-wait on SessionStart and Stop, under a week-long timeout, ours, not a duplicate', async (t) => {
+  const p = await scratch()
+  t.after(p.cleanup)
+
+  await installHooks(p)
+  const settings = JSON.parse(await fs.readFile(p.settings, 'utf-8'))
+  for (const event of WAKE_EVENTS) {
+    const wake = settings.hooks[event][0].hooks[1]
+    assert.match(wake.command, /cortex-role\.ts' wake-wait$|cortex-role\.ts wake-wait$/)
+    assert.equal(wake.asyncRewake, true)
+    assert.equal(wake.timeout, 7 * 24 * 3600)
+    assert.equal(WAKE_HOOK_TIMEOUT_S, wake.timeout)
+    assert.equal(wake._marker, CORTEX_MARKER)
+  }
+  assert.equal(hasWakeHook(settings), true)
+  assert.equal(duplicateHooks(settings), 0, 'the listener beside the dispatcher is not a duplicate')
+  await uninstallHooks(p)
+  assert.equal(hasWakeHook(JSON.parse(await fs.readFile(p.settings, 'utf-8'))), false, 'uninstall removes it')
 })
 
 test('install is idempotent: twice is byte-identical', async (t) => {
@@ -107,7 +131,7 @@ test('installing PRESERVES user settings it did not write', async (t) => {
     g.hooks.map((h) => h.command),
   )
   assert.ok(commands.includes('echo user-hook'), "the user's own hook must survive")
-  assert.ok(commands.some((c: string) => c.includes('cortex-hook.ts')))
+  assert.ok(commands.some((c: string) => /cortex-hook\.(ts|mjs)/.test(c)))
 })
 
 test('a backup is written before the file is modified', async (t) => {
@@ -173,7 +197,7 @@ test('uninstall removes our hooks and leaves the user their own', async (t) => {
 
   const settings = JSON.parse(await fs.readFile(p.settings, 'utf-8'))
   const remaining = JSON.stringify(settings)
-  assert.ok(!remaining.includes('cortex-hook.ts'), 'our hooks must be gone')
+  assert.ok(!/cortex-hook\.(ts|mjs)/.test(remaining), 'our hooks must be gone')
   assert.ok(remaining.includes('echo mine'), "the user's hook must remain")
 })
 
@@ -320,8 +344,8 @@ test('hook timeouts are written in seconds, as Claude Code reads them', async (t
   t.after(p.cleanup)
   await installHooks(p)
   const settings = JSON.parse(await fs.readFile(path.join(p.claudeDir, 'settings.json'), 'utf-8'))
-  for (const groups of Object.values(settings.hooks) as { hooks: { timeout: number }[] }[][]) {
-    for (const g of groups) for (const h of g.hooks) assert.ok(h.timeout >= 1 && h.timeout <= 60, `timeout ${h.timeout} is not seconds`)
+  for (const groups of Object.values(settings.hooks) as { hooks: { timeout: number; asyncRewake?: boolean }[] }[][]) {
+    for (const g of groups) for (const h of g.hooks) if (!h.asyncRewake) assert.ok(h.timeout >= 1 && h.timeout <= 60, `timeout ${h.timeout} is not seconds`)
   }
 })
 
@@ -345,6 +369,10 @@ test('the installed hook runs from any directory, with no npx and an empty npm c
   assert.equal(r.status, 0, r.stderr)
   const trace = await fs.readFile(path.join(env.CKN_STATE_DIR!, 'hook-trace.ndjson'), 'utf-8')
   assert.match(trace, /"event":"Stop"/, 'the dispatcher ran')
+  const lines = trace.trim().split('\n').map((l) => JSON.parse(l) as { phase?: string; nonce?: string })
+  const start = lines.find((l) => l.phase === 'start')
+  assert.ok(start?.nonce, 'a start line is written before any module runs')
+  assert.ok(lines.some((l) => !l.phase && l.nonce === start!.nonce), 'and its end line carries the same nonce')
 })
 
 test('installed slash commands call the checkout\'s tsx, never npx', async (t) => {
@@ -550,7 +578,7 @@ test('an unmarked copy of our dispatcher is ours: install leaves one per event a
   const settings = JSON.parse(await fs.readFile(p.settings, 'utf-8'))
   assert.equal(duplicateHooks(settings), 0)
   for (const event of LIFECYCLE_EVENTS) {
-    const ours = settings.hooks[event].flatMap((g: { hooks: { command: string }[] }) => g.hooks).filter((h: { command: string }) => /cortex-hook\.ts/.test(h.command))
+    const ours = settings.hooks[event].flatMap((g: { hooks: { command: string }[] }) => g.hooks).filter((h: { command: string }) => /cortex-hook\.(ts|mjs)/.test(h.command))
     assert.equal(ours.length, 1, `${event} runs the dispatcher once`)
     assert.equal(ours[0]._marker, CORTEX_MARKER)
   }

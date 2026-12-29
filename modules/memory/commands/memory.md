@@ -26,3 +26,5 @@ For an item in flight, keep a thread record: `thread open <name> --next "<text>"
 `thread note <name> ...` as it moves, `thread propose-done <name> --result "<text>"` when it is
 finished, and `thread confirm <name>` by the owner to close it. A subagent adds `--via-subagent`
 and never confirms. `thread list` shows this project's open threads (`--all` for every project).
+
+`recall-report [--since 7d] [--top N]` shows how often recalled memories were used, per surface; a lower bound.

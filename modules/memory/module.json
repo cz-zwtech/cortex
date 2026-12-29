@@ -50,7 +50,8 @@
       "subject_index",
       "constraint_lines",
       "retired_hashes",
-      "update_notes"
+      "update_notes",
+      "use_events"
     ],
     "views": []
   },
@@ -158,6 +159,8 @@
     "test/outbound-rules.test.ts",
     "test/rule-triggers.test.ts",
     "test/engagement.test.ts",
+    "test/query-cap.test.ts",
+    "test/start-shares.test.ts",
     "test/store.test.ts",
     "test/events.test.ts",
     "test/journal.test.ts",
@@ -195,7 +198,16 @@
     "test/thread.test.ts",
     "test/thread-cli.test.ts",
     "test/pre-compact.test.ts",
-    "test/thread-index.test.ts"
+    "test/thread-index.test.ts",
+    "test/recall-wiring.test.ts",
+    "test/recall-usage.test.ts",
+    "test/recall-report.test.ts",
+    "test/recall-report-cli.test.ts",
+    "test/prompt-floor.test.ts",
+    "test/recall-replay.test.ts",
+    "test/thread-window.test.ts",
+    "test/thread-fold.test.ts",
+    "test/boot-stamp.test.ts"
   ],
   "claudeImports": [
     "rules.md"

@@ -33,6 +33,8 @@ export type WatchState = {
   beatAt: number
   endedAt?: number
   endedBy?: 'window' | 'signal'
+  /** 'wake': the background listener (waker.ts), not a Monitor watcher. */
+  via?: 'wake'
 }
 
 export type StandDown = { member: string; sessionId?: string; at: number }
@@ -113,8 +115,11 @@ export const lapseText = (dir: string, member: string, status: Extract<WatchStat
 
 export const isHeadless = (env: NodeJS.ProcessEnv): boolean => (env.CLAUDE_CODE_ENTRYPOINT ?? '').startsWith('sdk')
 
-/** How many times one lapse may stop a turn from ending. Past it the session is left alone. */
-export const STOP_BLOCKS_PER_LAPSE = 2
+/**
+ * How many times one lapse is noted at Stop for the next prompt. Once: the note waits for the next
+ * prompt, so a second Stop in the same lapse would only repeat it.
+ */
+export const STOP_NOTES_PER_LAPSE = 1
 
 /**
  * A Monitor-ended notice can arrive mid-turn with no prompt; if the model ignores it and ends the
@@ -137,9 +142,8 @@ export const stopShouldHold = (status: WatchStatus, promptAt: number | undefined
 }
 
 /**
- * May the Stop hook hold this turn open for a re-arm? Counted per lapse (or per
- * session for a watcher never armed), so a session that cannot run Monitor at
- * all is not looped forever. Records the block.
+ * May the Stop hook note this lapse for the next prompt? Counted per lapse (or per session for a
+ * watcher never armed), so the note is not repeated at every Stop. Records the note.
  */
 export const takeStopBlock = (dir: string, member: string, sessionId: string | undefined, status: WatchStatus): boolean => {
   if (status.kind === 'live') return false
@@ -147,7 +151,7 @@ export const takeStopBlock = (dir: string, member: string, sessionId: string | u
   const f = file(dir, member, '.reminded')
   const r = read<Reminded>(f) ?? {}
   const n = r.blocks?.[key] ?? 0
-  if (n >= STOP_BLOCKS_PER_LAPSE) return false
+  if (n >= STOP_NOTES_PER_LAPSE) return false
   // Keep only the current key: an old lapse's count is never consulted again.
   write(f, { ...r, blocks: { [key]: n + 1 } })
   return true

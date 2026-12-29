@@ -246,3 +246,8 @@ test('a title-only contribution adds no context', () => {
   assert.equal(out.additionalContext, '')
   assert.deepEqual(out.included, [])
 })
+
+test('Stop context is sent as hookSpecificOutput.additionalContext, never as a block (shown "Stop hook says", not "reported a problem")', () => {
+  const out = buildHookResponse([{ module: 'memory', response: { additionalContext: 'Cortex rules check: rewrite the reply.' } }], 'Stop')
+  assert.deepEqual(out, { hookSpecificOutput: { hookEventName: 'Stop', additionalContext: 'Cortex rules check: rewrite the reply.' } })
+})

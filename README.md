@@ -20,6 +20,7 @@ Cortex is a modular layer for Claude Code. A small core plugs into Claude Code's
   - **Role mailboxes.** Messages go to roles, never to session ids, and a session joins a role under a member name. A watcher delivers messages as they arrive; work messages carry claims, so two members never act on the same one.
   - **Local-only by default.** On one machine, messages go through a local log, with no daemon, no open port and no outbound link.
   - **The mesh, when you connect.** Connecting is a setting, not an install: `cortex-mesh listen on` lets other nodes dial in, `cortex-mesh peers add <host:port>` dials one. Nodes stream the log over one WebSocket link per pair, with link-state routing across hops and files sent through a secret scan.
+  - **Health.** `cortex-mesh health` reports whether a node has been stable: daemon exits and restarts, lock errors and links, ending in `health: ok` or the reasons it needs attention. Useful after an update, or before trusting a node with long-running agents.
 - **private-mind.** One mind across your own machines: what you learn on one is recallable on the others. Knowledge syncs through a central node you choose; working detail stays on the machine that wrote it and travels only as a pointer; nothing passes a gateway. Off until enabled per node; a machine with no long-running service syncs from its session hooks.
 - **gateway.** The only path between your Cortex and another organisation's.
   - **Links.** Mutual TLS between gateways, pinned by key.
@@ -76,6 +77,8 @@ carries on
 ```
 
 For the recipe, your agent reads [docs/agents/session-modes.md](docs/agents/session-modes.md).
+
+**Where documents go.** Cortex does not choose a folder for what agents write. Pick a doc home and record it as a standing rule, so every session knows it; with an orchestrator, give it the job of bringing agents' documents to you. Your agent reads [docs/agents/documents.md](docs/agents/documents.md) for the recipe.
 
 ## Requirements
 

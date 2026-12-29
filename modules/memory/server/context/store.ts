@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS blocks (
   source TEXT NOT NULL DEFAULT 'transcript', party TEXT,
   UNIQUE (machine, session, key));
 CREATE INDEX IF NOT EXISTS blocks_by_seq ON blocks (machine, session, seq);
+CREATE INDEX IF NOT EXISTS blocks_by_at ON blocks (machine, at);
 CREATE TABLE IF NOT EXISTS block_parts (
   machine TEXT NOT NULL, session TEXT NOT NULL, uuid TEXT NOT NULL,
   PRIMARY KEY (machine, session, uuid));
@@ -81,6 +82,9 @@ CREATE TABLE IF NOT EXISTS transcript_files (
   skipped TEXT,                       -- why this file is not captured (a headless run), if it is not
   mtime INTEGER, updated_at INTEGER);
 `
+
+/** The most terms one dialogue search ORs. The prompt hook already passes capQuery's few terms; this guards every caller. */
+export const MAX_SEARCH_TERMS = 32
 
 /** How many blocks before a memory's write make its anchor: the stretch that produced it. */
 export const ANCHOR_BLOCKS = 8
@@ -250,12 +254,14 @@ export class ContextStore {
     this.db.prepare('DELETE FROM anchors WHERE machine = ? AND session = ?').run(machine, session)
   }
 
-  /** Keyword search over blocks (BM25). The query is taken as words, never as FTS syntax. */
+  /**
+   * Keyword search over blocks (BM25). The query is taken as words, never as FTS syntax.
+   * One synchronous query ORs every term, so the terms are capped: a pasted 13 KB prompt
+   * once made it run 14 s and the harness killed the prompt hook (10 Dec 2026).
+   */
   search(query: string, limit = 10): (BlockRow & { score: number })[] {
-    const terms = query
-      .split(/[^\p{L}\p{N}_]+/u)
-      .filter((t) => t.length > 1)
-      .map((t) => `"${t.replace(/"/g, '')}"`)
+    const words = query.split(/[^\p{L}\p{N}_]+/u).filter((t) => t.length > 1)
+    const terms = [...new Set(words)].slice(0, MAX_SEARCH_TERMS).map((t) => `"${t.replace(/"/g, '')}"`)
     if (!terms.length) return []
     return this.db
       .prepare(
@@ -491,6 +497,20 @@ export class ContextStore {
          FROM blocks b WHERE b.speaker IN ('user', 'operator') AND b.at >= ? ORDER BY b.at LIMIT ?`,
       )
       .all(since, limit) as { text: string; at: number; session: string; after: string | null }[]
+  }
+
+  /**
+   * The newest `n` local dates on which `machine` captured dialogue, newest first. Blocks, not the
+   * sessions table: a session that runs for days records only its first and last date there.
+   */
+  sessionDays(machine: string, n: number, now = Date.now(), withinDays = 90): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT date(at / 1000, 'unixepoch', 'localtime') AS day FROM blocks
+         WHERE machine = ? AND at >= ? ORDER BY day DESC LIMIT ?`,
+      )
+      .all(machine, now - withinDays * 86_400_000, n) as { day: string }[]
+    return rows.map((r) => r.day)
   }
 
   counts(): { sessions: number; blocks: number; files: number } {
