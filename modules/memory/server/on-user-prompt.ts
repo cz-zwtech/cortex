@@ -98,7 +98,7 @@ export const PROMPT_K = 4
 export const PROMPT_MAX_CONSTRAINTS = 2
 /**
  * The least query relevance a prompt-time hit needs, with no half-bar path (strictFloor). Set from a
- * replay of 200 of Corey's prompts (15 Dec 2026): 0.25 dropped mostly stale resume notes and
+ * replay of 200 of the maintainer's prompts (15 Dec 2026): 0.25 dropped mostly stale resume notes and
  * off-topic project memories; 0.30 cut real hits at 0.27 to 0.30. The relative cut (relativeSimilarity)
  * is left off here: at 0.5 of the top hit it dropped real hits at 0.26 to 0.28. Retune with
  * scripts/recall-replay.ts.

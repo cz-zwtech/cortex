@@ -2,6 +2,13 @@
 
 The main changes in each release of Cortex, newest first. For the full detail of each change, see [docs/CHANGES-DETAIL.md](docs/CHANGES-DETAIL.md).
 
+## 2.1.1 (29 Dec 2026)
+
+### Changed
+
+- **The public gate checks for people's names.** `cortex-public-check` reads a list of names (`.public-people`: plain names, any case, whole words) beside its patterns, and fails when either list is missing, so a tree whose names were not checked never passes.
+- Neutral wording in comments, test fixtures and samples; documentation addresses in examples. The lab compose file is no longer in the public tree.
+
 ## 2.1.0 (29 Dec 2026)
 
 Changes since the last release to main (30 Nov 2026).

@@ -59,8 +59,8 @@ printf 'Hi TODO there\nshe said "a TODO b"\n' | docker exec -i $P-node-a runuser
 check "cortex-rules check finds a TODO outside quotes, and only that one" bash -c "docker exec $P-node-a runuser -l alex -c 'cd /srv/cortex/cortex-v2-deploy; $T bin/cortex-rules.ts check /tmp/draft.txt' | grep -q '^1 finding'"
 
 echo "== the chat-reply audit"
-U "printf '%s\n%s\n' '{\"type\":\"user\",\"message\":{\"content\":\"d\"}}' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Hi Todd, here. TODO attach.\"}]}}' > /tmp/t.jsonl"
-U "echo '{\"session_id\":\"s1\",\"prompt\":\"Write a WhatsApp message to Todd\"}' | CLAUDE_CODE_ENTRYPOINT=cli $T bin/cortex-hook.ts UserPromptSubmit >/dev/null 2>&1"
+U "printf '%s\n%s\n' '{\"type\":\"user\",\"message\":{\"content\":\"d\"}}' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Hi Sam, here. TODO attach.\"}]}}' > /tmp/t.jsonl"
+U "echo '{\"session_id\":\"s1\",\"prompt\":\"Write a WhatsApp message to Sam\"}' | CLAUDE_CODE_ENTRYPOINT=cli $T bin/cortex-hook.ts UserPromptSubmit >/dev/null 2>&1"
 check "Stop does not block" bash -c "! docker exec $P-node-a runuser -l alex -c \"cd /srv/cortex/cortex-v2-deploy; echo '{\\\"session_id\\\":\\\"s1\\\",\\\"transcript_path\\\":\\\"/tmp/t.jsonl\\\"}' | CLAUDE_CODE_ENTRYPOINT=cli $T bin/cortex-hook.ts Stop\" 2>/dev/null | grep -q 'TODO'"
 check "... and logs the finding for review" U "grep -q '\"event\":\"Stop\".*\"outcome\":\"audited-violation\"' ~/.config/ckn/data/memory/rule-fires.jsonl"
 

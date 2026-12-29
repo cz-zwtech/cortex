@@ -55,11 +55,11 @@ const memoryText = (i: number, version: number, rand: () => number, rare: string
 }
 
 export const DENY_RULE = `---
-name: no-artifacts-deny-at-tool
+name: no-publish-deny-at-tool
 kind: rule
 category: clients-and-docs
 why: deliverables go to the docs folder as local files
-source: [[no-artifacts]]
+source: [[no-publish]]
 scope: user
 valid: always
 when: tool:Artifact
@@ -130,7 +130,7 @@ export const generateState = (p: Paths, o: { memories: number; notes: number }) 
   } finally {
     db.close()
   }
-  fs.writeFileSync(path.join(p.memoryDir, 'no-artifacts-deny-at-tool.md'), DENY_RULE)
+  fs.writeFileSync(path.join(p.memoryDir, 'no-publish-deny-at-tool.md'), DENY_RULE)
   RULES.forEach((r, i) => fs.writeFileSync(path.join(p.memoryDir, `budget-rule-${i}.md`), r))
   return { probe }
 }

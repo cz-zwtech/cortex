@@ -200,20 +200,20 @@ test('base64 keys with slashes are caught across thousands of random keys; paths
     assert.deepEqual(kinds(`see ${p}`), [], p)
 })
 
-// ── game-dev's hand-checked samples (Hardpoint 188c6ce, CIC 00cd7ea): none is a secret ──
+// ── hand-checked samples from two Rust projects: none is a secret ──
 
-test("game-dev's false positives pass in strict mode with no allow entry", () => {
+test('hand-checked false positives pass in strict mode with no allow entry', () => {
   const samples: [string, string][] = [
-    ['crates/fleet-proto/src/invite.rs', '    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";'],
-    ['crates/sc-capture/src/win/mod.rs', 'use windows::Graphics::Capture::Direct3D11CaptureFramePool;'],
-    ['crates/sc-capture/src/win/mod.rs', '    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded('],
-    ['crates/sc-capture/src/win/win32.rs', 'use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;'],
-    ['crates/sc-capture/src/win/win32.rs', '    let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }?.cast()?;'],
-    ['crates/sc-service/src/fleet/cic.rs', '            with("https%3A%2F%2F%5B%3A%3A1%5D%3A8443").as_deref(),'],
-    ['crates/sc-service/src/fleet/cic.rs', '            "https%3A%2F%2Fuser%3Apass%40cic.example.org",'],
-    ['crates/sc-service/src/fleet/cic.rs', '        let twice = format!("{BASE}&portal=https%3A%2F%2Fa.org&portal=https%3A%2F%2Fb.org");'],
-    ['crates/cic-relay/src/totp.rs', '        "otpauth://totp/{}:{}?secret={}&issuer={}&algorithm=SHA1&digits={DIGITS}&period={}",'],
-    ['crates/cic-relay/src/totp.rs', '        assert!(uri.starts_with("otpauth://totp/Test%20CIC:ops?secret=AAAA"));'],
+    ['crates/proto/src/invite.rs', '    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";'],
+    ['crates/capture/src/win/mod.rs', 'use windows::Graphics::Capture::Direct3D11CaptureFramePool;'],
+    ['crates/capture/src/win/mod.rs', '    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded('],
+    ['crates/capture/src/win/win32.rs', 'use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;'],
+    ['crates/capture/src/win/win32.rs', '    let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }?.cast()?;'],
+    ['crates/service/src/relay.rs', '            with("https%3A%2F%2F%5B%3A%3A1%5D%3A8443").as_deref(),'],
+    ['crates/service/src/relay.rs', '            "https%3A%2F%2Fuser%3Apass%40relay.example.org",'],
+    ['crates/service/src/relay.rs', '        let twice = format!("{BASE}&portal=https%3A%2F%2Fa.org&portal=https%3A%2F%2Fb.org");'],
+    ['crates/relay/src/totp.rs', '        "otpauth://totp/{}:{}?secret={}&issuer={}&algorithm=SHA1&digits={DIGITS}&period={}",'],
+    ['crates/relay/src/totp.rs', '        assert!(uri.starts_with("otpauth://totp/Test%20App:ops?secret=AAAA"));'],
   ]
   for (const [path, line] of samples) assert.deepEqual(strict(line, path), [], `${path}: ${line.trim()}`)
 })
@@ -235,7 +235,7 @@ test('private addresses flag; documentation ranges, loopback and the Docker brid
   assert.deepEqual(kinds(`service at http://${anyPrivate}:9000/x`, 'docs/setup.md'), ['private-address'], 'inside a URL too')
   for (const a of ['192.0.2.10', '198.51.100.7', '203.0.113.0/24', '2001:db8::1', '127.0.0.1', '0.0.0.0', '8.8.8.8', '172.32.0.1', '100.128.0.1'])
     assert.deepEqual(kinds(`host ${a}`, 'docs/setup.md'), [], a)
-  assert.deepEqual(kinds('   -e CIC_BEHIND_TLS_PROXY=true -e CIC_TRUSTED_PROXY=172.17.0.1 \\', 'docs/wiki/Hosting-and-deployment.md'), [])
+  assert.deepEqual(kinds('   -e APP_BEHIND_TLS_PROXY=true -e APP_TRUSTED_PROXY=172.17.0.1 \\', 'docs/wiki/Hosting-and-deployment.md'), [])
   assert.deepEqual(kinds('version 1.10.0.3.2 and build 10.1.2.3.4'), [], 'a dotted run inside a longer one is a version')
   assert.deepEqual(scanForSecrets(`host ${anyPrivate}`), [], 'the default rules do not judge addresses')
   assert.deepEqual(kinds('unique-local (fc00::/7) addresses', 'docs/a.md'), [], "the range's own name")
@@ -353,7 +353,7 @@ test('the stricter name rule passes what the four trees hold that is not a value
     ["S.token = html.match(/const TOKEN = '([0-9a-f]{64})'/)?.[1];", 'a.test.mjs'],
     [`const GENERAL_TOKEN: &str = "${'TEST'.repeat(10)}TEQ";`, 'examples/relay.rs'],
     ['"ANVL_C8X_Pisces_Expedition": {', 'data/grids.json'],
-    ['/// `cic-backup-20261122T203000Z`: UTC to the second', 'src/backup.rs'],
+    ['/// `app-backup-20261122T203000Z`: UTC to the second', 'src/backup.rs'],
     ['"M12 2a10 10 0 1 0 0 20zm0 4a6 6 0 1 1 0 12zm-1 2v3H8v2h3v3h2v-3h3v-2h-3V8z"', 'src/html.rs'],
     ['z.wrapping_mul(0xBF58_476D_1CE4_E5B9);', 'src/lib.rs'],
     ['"pattern": "^[MLHVCSQTAZmlhvcsqtaz0-9eE .,+-]+$"', 'schema.json'],
@@ -372,7 +372,7 @@ test('trailing words, symbol starts, letters only, short Bearer, a value on the 
     assert.ok(kinds(`password = "${start}${base62(12)}"`, 'a.py').length >= 1, `starts with ${start}`)
   assert.deepEqual(kinds(`db_password: ${word(15)}`, 'c.yaml'), ['named-value'], 'letters only, unquoted')
   assert.deepEqual(kinds('db_password: required', 'c.yaml'), [], 'a not-a-value word')
-  assert.deepEqual(kinds('There is no per-event token: Hardpoint is the client', 'PROTOCOL.md'), [], 'prose in Markdown')
+  assert.deepEqual(kinds('There is no per-event token: the desktop app is the client', 'PROTOCOL.md'), [], 'prose in Markdown')
   assert.deepEqual(kinds(`Authorization: Bearer ${base62(10)}`, 'a.md'), ['named-value'])
   assert.deepEqual(kinds(`password: >-\n  ${v}`, 'c.yaml'), ['named-value'], 'YAML block scalar')
   assert.deepEqual(kinds(`password = (\n    "${v}"\n)`, 'a.py'), ['named-value'], 'Python parenthesis')

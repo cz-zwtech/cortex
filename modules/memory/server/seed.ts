@@ -72,7 +72,7 @@ export type Seed = {
  */
 export const MIN_TERM_LENGTH = 3
 
-/** A prompt's recall uses at most this many terms (Corey's go, 8 Dec 2026: prompt hook timeouts). */
+/** A prompt's recall uses at most this many terms (the maintainer's call, 8 Dec 2026: prompt hook timeouts). */
 export const MAX_QUERY_TERMS = 16
 /** The longest terms first, as a cheap stand-in for rarity; only these are counted for the real one. */
 export const TERM_POOL = 32

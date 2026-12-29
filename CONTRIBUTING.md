@@ -17,10 +17,9 @@ refusal by design. Every module test file must be listed under `tests` in its `m
 runner runs only listed files, and a test checks that none is left out.
 
 The container simulations under `test/sim` run multi-node and multi-user setups in throwaway
-containers. They need Docker and the lab image:
+containers. They need Docker and a `cortex-lab:dev` image:
 
 ```bash
-docker compose -f compose.lab.yaml build      # builds cortex-lab:dev
 bash test/sim/comms-local.sh                  # one at a time; each cleans up after itself
 ```
 

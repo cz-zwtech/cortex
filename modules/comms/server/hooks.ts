@@ -199,7 +199,7 @@ export const WATCH_NOTE_KEY = 'comms-watch'
  *
  * The turn is NOT held open. Holding it was how this began (a session woken by its watcher's expiry
  * notice once left it off), but Claude Code shows every hold as "Stop hook reported a problem", and a
- * routine lapse overnight then read as a Cortex failure the next morning (9 Dec 2026: Corey, "We
+ * routine lapse overnight then read as a Cortex failure the next morning (9 Dec 2026, the maintainer: "We
  * cant announce v2 with these bugs"). So the note waits in the pending reminders, model-only context
  * at the next prompt, once per lapse, and is dropped if the watcher is live again by then. A
  * Monitor-ended notice or an incoming message is a prompt too, so an agent is told at its next event.

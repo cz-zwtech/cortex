@@ -25,7 +25,7 @@ const repoWith = (files: Record<string, string>) => {
 const run = (...args: string[]) =>
   spawnSync(path.join(root, 'node_modules', '.bin', 'tsx'), [path.join(root, 'bin', 'cortex-public-check.ts'), ...args], { encoding: 'utf-8' })
 
-const base = { '.public-names': 'privatename\n', '.public-exclude': 'secret-module/\n.public-exclude\n.public-names\n', 'README.md': 'hello\n', 'secret-module/a.txt': 'privatename\n' }
+const base = { '.public-names': 'privatename\n', '.public-people': 'alice\nbob\n', '.public-exclude': 'secret-module/\n.public-exclude\n.public-names\n', 'README.md': 'hello\n', 'secret-module/a.txt': 'privatename\n' }
 
 test('export copies exactly the exportable files when the tree passes', () => {
   const repo = repoWith(base)
@@ -80,14 +80,50 @@ test('a memory shipped outside tests fails the gate; generators and tests do not
   assert.match(r.stdout, /core\/seed\.ts/)
 })
 
-test('--lists reads the name lists from a folder outside the repo, and says when there are none', () => {
-  const { '.public-names': _n, '.public-exclude': _e, 'secret-module/a.txt': _s, ...tree } = base
+test('--lists reads the name lists from a folder outside the repo', () => {
+  const { '.public-names': _n, '.public-people': _p, '.public-exclude': _e, 'secret-module/a.txt': _s, ...tree } = base
   const repo = repoWith({ ...tree, 'docs/x.md': 'see privatename\n' })
   const lists = tmp()
   fs.writeFileSync(path.join(lists, '.public-names'), 'privatename\n')
+  fs.writeFileSync(path.join(lists, '.public-people'), 'alice\n')
   const r = run('--repo', repo, '--lists', lists)
   assert.equal(r.status, 1, r.stdout)
   assert.match(r.stdout, /names: 1 line/)
-  const none = run('--repo', repo)
-  assert.match(none.stdout, /no name list/)
+})
+
+test('a tree whose names cannot be checked fails, whichever list is missing', () => {
+  const { '.public-names': _n, '.public-people': _p, '.public-exclude': _e, 'secret-module/a.txt': _s, ...tree } = base
+  const repo = repoWith(tree)
+  const none = run('--repo', repo, '--export', path.join(tmp(), 'export'))
+  assert.equal(none.status, 1, none.stdout)
+  assert.match(none.stdout, /FAIL  \.public-names and \.public-people not found/)
+  assert.doesNotMatch(none.stdout, /^exported /m)
+  const lists = tmp()
+  fs.writeFileSync(path.join(lists, '.public-names'), 'privatename\n')
+  const noPeople = run('--repo', repo, '--lists', lists)
+  assert.equal(noPeople.status, 1, noPeople.stdout)
+  assert.match(noPeople.stdout, /FAIL  \.public-people not found/)
+})
+
+test('a person in .public-people fails the gate in any case, as a whole word only', () => {
+  const hits = { 'a.md': 'Thanks, Alice.\n', 'b.ts': '// per BOB, 9 Dec\n', 'c.json': '"note": "ok\\nalice said"\n', 'test/d.test.ts': "const who = 'bob'\n" }
+  const misses = { 'e.md': 'malice and bobcats\n', 'f.ts': 'const alicent = 1 // bob_x\n' }
+  const r = run('--repo', repoWith({ ...base, ...hits, ...misses }), '--list')
+  assert.equal(r.status, 1, r.stdout)
+  assert.match(r.stdout, /names: 4 line\(s\) in 4 file/)
+  for (const f of Object.keys(misses)) assert.doesNotMatch(r.stdout, new RegExp(`  ${f}:`))
+})
+
+test('a name in .public-people is plain text, not a pattern', () => {
+  const r = run('--repo', repoWith({ ...base, '.public-people': 'a.b\n', 'x.md': 'axb\n', 'y.md': 'see a.b here\n' }), '--list')
+  assert.match(r.stdout, /names: 1 line/)
+  assert.match(r.stdout, /y\.md:1/)
+})
+
+test('the list files are never exported, even when .public-exclude leaves them out', () => {
+  const repo = repoWith({ ...base, '.public-exclude': 'secret-module/\n' })
+  const out = path.join(tmp(), 'export')
+  const r = run('--repo', repo, '--export', out)
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  assert.deepEqual(fs.readdirSync(out).sort(), ['README.md'])
 })

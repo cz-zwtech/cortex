@@ -1,5 +1,5 @@
 /**
- * The session-start threads block shows threads touched in the last 7 session days (Corey, 15 Dec
+ * The session-start threads block shows threads touched in the last 7 session days (the maintainer, 15 Dec
  * 2026): dates with no sessions are skipped, and missing data never hides a thread.
  */
 import assert from 'node:assert/strict'

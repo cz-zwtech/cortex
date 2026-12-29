@@ -157,7 +157,7 @@ export const restoreBlock = (ctx: ModuleCtx, p: SessionPayload): string => {
 }
 
 /**
- * Start of the oldest of this machine's newest RECENT_SESSION_DAYS session days (Corey, 15 Dec 2026:
+ * Start of the oldest of this machine's newest RECENT_SESSION_DAYS session days (the maintainer, 15 Dec 2026:
  * "7 days of sessions could span 2 weeks of dates"). Undefined, so every thread shows, when fewer
  * days are on record or the dialogue store is absent or unreadable: missing data never hides a thread.
  */

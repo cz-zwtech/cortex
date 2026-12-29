@@ -84,7 +84,7 @@ On a machine that dials it (here `laptop`):
 
 ```bash
 cortex-mesh config alias laptop
-cortex-mesh peers add 10.0.0.12:3021
+cortex-mesh peers add 192.0.2.12:3021
 ```
 
 - `listen on` opens the daemon's port; `peers add <host:port>` dials a node. Either one starts the

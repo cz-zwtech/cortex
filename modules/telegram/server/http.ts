@@ -1,7 +1,7 @@
 /**
  * The two HTTP surfaces.
  *
- *  LAN (10.0.0.12:7320 and loopback, as the earlier gateway had): producers off the
+ *  LAN (192.0.2.12:7320 and loopback, as the earlier gateway had): producers off the
  *    mesh. `GET /v1/health` with no token, COUNTS ONLY (no item ids, offsets or
  *    error text, addition D). `POST /v1/items` with the publish token.
  *    Nothing else.

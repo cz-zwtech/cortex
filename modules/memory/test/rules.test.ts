@@ -109,7 +109,7 @@ test('the Stop audit: a prompt naming a target is noted once; the last reply is 
   assert.equal(namedTarget('Draft a Slack message to the team'), 'slack')
   assert.equal(namedTarget('write a note to Riley thanking him'), 'person')
   assert.equal(namedTarget('fix the failing test'), undefined)
-  noteTarget(d, 's1', 'WhatsApp to Todd about billing')
+  noteTarget(d, 's1', 'WhatsApp to Sam about billing')
   assert.equal(takeTarget(d, 's1'), 'whatsapp')
   assert.equal(takeTarget(d, 's1'), undefined, 'once')
   noteTarget(d, 's1', 'email to Riley')
@@ -119,10 +119,10 @@ test('the Stop audit: a prompt naming a target is noted once; the last reply is 
   const t = path.join(d, 't.jsonl')
   fs.writeFileSync(t, [
     JSON.stringify({ type: 'user', message: { content: 'draft it' } }),
-    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Hi Todd, here it is. TODO attach the file.' }] } }),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Hi Sam, here it is. TODO attach the file.' }] } }),
     JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'x' }] } }),
   ].join('\n') + '\n')
-  assert.equal(lastReply(t), 'Hi Todd, here it is. TODO attach the file.')
+  assert.equal(lastReply(t), 'Hi Sam, here it is. TODO attach the file.')
 })
 
 test('review: conditions to re-check, lost reasons, violations, noise and staleness', () => {

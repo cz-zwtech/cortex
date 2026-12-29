@@ -31,11 +31,11 @@ const copyCheckout = (): string => {
 }
 
 const RULE = `---
-name: no-artifacts-deny-at-tool
+name: no-publish-deny-at-tool
 kind: rule
 category: clients-and-docs
 why: deliverables go to the docs folder as local files
-source: [[no-artifacts]]
+source: [[no-publish]]
 scope: user
 valid: always
 when: tool:Artifact
@@ -67,7 +67,7 @@ before(async () => {
   const iso = isolatedEnv({ CKN_MODULES_DIR: path.join(checkout, 'modules'), CLAUDE_CODE_ENTRYPOINT: 'cli' })
   dirs.push(iso.root)
   env = iso.env
-  fs.writeFileSync(path.join(env.CKN_MEMORY_DIRS!, 'no-artifacts-deny-at-tool.md'), RULE)
+  fs.writeFileSync(path.join(env.CKN_MEMORY_DIRS!, 'no-publish-deny-at-tool.md'), RULE)
   assert.equal(launcher('SessionStart', { session_id: 's1', source: 'startup', cwd: iso.root }).status, 0)
 })
 
@@ -77,7 +77,7 @@ test('the prebuilt hook denies an Artifact call exactly as the TypeScript does',
   assert.equal(lastRun(), 'prebuilt')
   const ts = viaTsx('PreToolUse', ARTIFACT)
   assert.equal(denied(prebuilt.stdout).permissionDecision, 'deny')
-  assert.match(denied(prebuilt.stdout).permissionDecisionReason!, /no-artifacts-deny-at-tool/)
+  assert.match(denied(prebuilt.stdout).permissionDecisionReason!, /no-publish-deny-at-tool/)
   assert.deepEqual(JSON.parse(prebuilt.stdout), JSON.parse(ts.stdout))
 })
 

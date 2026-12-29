@@ -1,5 +1,10 @@
 # Changes in detail
 
+## 2.1.1: names in the public gate
+
+- **core.** `cortex-public-check` reads `.public-people` from the lists folder (`--lists <dir>` or `CORTEX_PUBLIC_LISTS`): one plain name per line, matched case-insensitively as a whole word, also right after an escape like `\n` in a string. A match fails the gate, in tests too. The gate now exits 1 when `.public-names` or `.public-people` is missing, where before it passed with a note that names were not checked; `--export` writes nothing then. The list files are never exported, whatever `.public-exclude` says.
+- Comments, test fixtures and samples are reworded so they name no person, project or private rule; `INSTALL.md` and the telegram server comment use a documentation address (192.0.2.12). `compose.lab.yaml`, the maintainer's lab setup, is excluded from the public tree.
+
 ## Unreleased: a strict secret scan for the publish gates
 
 - **core.** The secret scanner has a strict mode, `scanForSecrets(text, { strict: true, path })`, for the publish gates, where a miss costs more than noise. It adds:
